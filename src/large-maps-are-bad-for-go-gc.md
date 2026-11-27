@@ -47,15 +47,80 @@ To make routing fast, we decided to load all the routing rules into a `map[strin
 
 Then I used `pprof` to see where the CPU time was going. I expected to see JSON parsing taking up the time. Instead, I saw `runtime.gcDrainMarkWorker` and `runtime.gcDrainMarkWorkerIdle` dominating the CPU profile. The GC was working overtime just to check a large map what would never run out of scope
 
-Here is the workflow of the old system. The simulator below also shows the GC mark phase, the map layout and the new Redis design:
+The two diagrams below contrast both designs: Go's GC mark scanner stalling requests while scanning 20M+ pointers in an in-memory map (top) versus moving the routing rules out of Go's heap into Redis (bottom).
 
-- Slide **Map entries** from 1M to 20M and watch the modeled GC mark time and stalls grow.
-- Switch **Design** between the in-memory map (old) and Redis (new).
-- Click **Run GC mark phase** to replay how the GC chases pointers in a map but skips a `[]byte` blob.
-
-<iframe src="./large-maps-are-bad-for-go-gc-sim.html" title="Large maps vs Go GC simulator" style="width:100%;height:1480px;border:1px solid #d8d8d8;border-radius:8px;" loading="lazy"></iframe>
-
-[Open the simulator in full screen](./large-maps-are-bad-for-go-gc-sim.html)
+<div class="fc-stack">
+  <div class="fc-box">
+    <div class="fc-head">
+      <div class="fc-title">1. Before: In-Memory map[string]string on Go Heap</div>
+      <span class="fc-badge miss">20M+ pointers &rarr; GC mark spikes &gt;300ms</span>
+    </div>
+    <div class="fc-flow">
+      <div class="fc-node">
+        <div class="fc-t">Incoming HTTP</div>
+        <div class="fc-s">4,000 QPS / node</div>
+      </div>
+      <div class="fc-arrow">
+        <svg width="40" height="14" viewBox="0 0 40 14"><line x1="0" y1="7" x2="31" y2="7" stroke="var(--fc-miss)" stroke-width="1.8"/><polygon points="40,7 30,2 30,12" fill="var(--fc-miss)"/></svg>
+      </div>
+      <div class="fc-node miss">
+        <div class="fc-t">Go Proxy Process</div>
+        <div class="fc-s"><span class="fc-bad">STALLED during GC mark</span></div>
+      </div>
+      <div class="fc-arrow">
+        <div class="fc-albl">scans heap</div>
+        <svg width="46" height="14" viewBox="0 0 46 14"><line x1="0" y1="7" x2="37" y2="7" stroke="var(--fc-fly)" stroke-width="1.8" stroke-dasharray="4 3"/><polygon points="46,7 36,2 36,12" fill="var(--fc-fly)"/></svg>
+      </div>
+      <div class="fc-node dec fly">
+        <div class="fc-t">Go Heap Map</div>
+        <div class="fc-s"><span class="fc-fly">10M entries = 20M+ ptrs</span></div>
+      </div>
+      <div class="fc-arrow">
+        <svg width="40" height="14" viewBox="0 0 40 14"><line x1="0" y1="7" x2="31" y2="7" stroke="var(--fc-miss)" stroke-width="1.8"/><polygon points="40,7 30,2 30,12" fill="var(--fc-miss)"/></svg>
+      </div>
+      <div class="fc-node miss">
+        <div class="fc-t">Upstream</div>
+        <div class="fc-s"><span class="fc-bad">latency spikes &gt;300ms</span></div>
+      </div>
+    </div>
+    <div class="fc-note"><b>Why it stalls:</b> Every GC cycle must chase all bucket, key, and value pointers inside <code>map[string]string</code> across all 10 Go nodes, even when the rules never change.</div>
+  </div>
+  <div class="fc-box">
+    <div class="fc-head">
+      <div class="fc-title">2. After: Routing Rules Moved Off-Heap to Shared Redis</div>
+      <span class="fc-badge hit">Tiny Go heap &rarr; steady &lt;10ms</span>
+    </div>
+    <div class="fc-flow">
+      <div class="fc-node">
+        <div class="fc-t">Incoming HTTP</div>
+        <div class="fc-s">4,000 QPS / node</div>
+      </div>
+      <div class="fc-arrow">
+        <svg width="40" height="14" viewBox="0 0 40 14"><line x1="0" y1="7" x2="31" y2="7" stroke="var(--fc-hit)" stroke-width="1.8"/><polygon points="40,7 30,2 30,12" fill="var(--fc-hit)"/></svg>
+      </div>
+      <div class="fc-node hit">
+        <div class="fc-t">Go Proxy Process</div>
+        <div class="fc-s"><span class="fc-good">tiny heap (~0 map ptrs)</span></div>
+      </div>
+      <div class="fc-arrow">
+        <div class="fc-albl">~1-2ms</div>
+        <svg width="46" height="14" viewBox="0 0 46 14"><line x1="0" y1="7" x2="37" y2="7" stroke="var(--fc-acc)" stroke-width="1.8" stroke-dasharray="4 3"/><polygon points="46,7 36,2 36,12" fill="var(--fc-acc)"/></svg>
+      </div>
+      <div class="fc-node dec acc">
+        <div class="fc-t">Shared Redis</div>
+        <div class="fc-s">1 copy for all 10 nodes</div>
+      </div>
+      <div class="fc-arrow">
+        <svg width="40" height="14" viewBox="0 0 40 14"><line x1="0" y1="7" x2="31" y2="7" stroke="var(--fc-hit)" stroke-width="1.8"/><polygon points="40,7 30,2 30,12" fill="var(--fc-hit)"/></svg>
+      </div>
+      <div class="fc-node hit">
+        <div class="fc-t">Upstream</div>
+        <div class="fc-s"><span class="fc-good">steady &lt;10ms</span></div>
+      </div>
+    </div>
+    <div class="fc-note"><b>Why it stays flat:</b> Removing the map from Go's heap eliminates mark-phase pauses and cuts cluster RAM from 10 duplicated copies down to 1 shared Redis dataset.</div>
+  </div>
+</div>
 
 
 ### Reproducing the Issue
@@ -130,7 +195,7 @@ Instead of keeping the data in memory, why not move it out of the Go process ent
 
 ## We go with Redis
 
-Both solutions sound good, and we decided to go with Redis. Because it also reduce whole system memory. The Redis design is the second option in the simulator above.
+Both solutions sound good, and we decided to go with Redis. Because it also reduce whole system memory. The Redis design is shown in the bottom panel of the diagram above.
 
 
 ![GC CPU usage after optimization](../go_gc_after.jpeg)

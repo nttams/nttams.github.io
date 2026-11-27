@@ -91,18 +91,113 @@ The batch size and tick interval are both configurable. Together they act as a s
 
 ## Putting It All Together
 
-The simulator below runs every flow from this article in one place:
+The diagrams below show the complete design: offline H3 cell precomputation at build time, followed by the per-request hot path and 10-second background refresher connected through Redis.
 
-- **Offline build:** region polygons are filled with H3 cells to form the Target Cell Set. Toggle US, EU or JP to rebuild it.
-- **Region check:** switch between H3 lookup and ray casting to compare cost per request.
-- **Hit-miss cache:** targeted requests read Redis. Misses go into `cells_to_fetch` and are forwarded without weather.
-- **Background refresher:** every tick it pops a batch, calls the slow weather API, and writes the cache with a TTL.
-
-Click the map to send a request from any point. Use "Burst" to expire a popular cell and watch `SADD` absorb the duplicates.
-
-<iframe src="./weather-augmentation-sim.html" title="Weather augmentation simulator" style="width:100%;height:1110px;border:1px solid #d8d8d8;border-radius:8px;" loading="lazy"></iframe>
-
-[Open the simulator in full screen](./weather-augmentation-sim.html)
+<div class="fc-stack">
+  <div class="fc-box">
+    <div class="fc-head">
+      <div class="fc-title">Offline Preprocessing (Build Time)</div>
+      <span class="fc-badge acc">Loaded once into RAM</span>
+    </div>
+    <div class="fc-flow">
+      <div class="fc-node">
+        <div class="fc-t">Region Polygons</div>
+        <div class="fc-s">US, EU GeoJSON</div>
+      </div>
+      <div class="fc-arrow">
+        <svg width="46" height="14" viewBox="0 0 46 14"><line x1="0" y1="7" x2="37" y2="7" stroke="var(--fc-acc)" stroke-width="1.8"/><polygon points="46,7 36,2 36,12" fill="var(--fc-acc)"/></svg>
+      </div>
+      <div class="fc-node">
+        <div class="fc-t">Fill with Uber H3</div>
+        <div class="fc-s">res 5 (~97k US cells)</div>
+      </div>
+      <div class="fc-arrow">
+        <svg width="46" height="14" viewBox="0 0 46 14"><line x1="0" y1="7" x2="37" y2="7" stroke="var(--fc-acc)" stroke-width="1.8"/><polygon points="46,7 36,2 36,12" fill="var(--fc-acc)"/></svg>
+      </div>
+      <div class="fc-node dec acc">
+        <div class="fc-t">Target Cell Set (RAM)</div>
+        <div class="fc-s">map[uint64]bool O(1)</div>
+      </div>
+    </div>
+  </div>
+  <div class="fc-box" style="padding:10px 12px;">
+    <svg class="fc-svg" viewBox="0 0 880 356">
+      <defs>
+        <marker id="wa-arr-mut" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L9,5 L0,9 z" fill="var(--fc-node-b)"/></marker>
+        <marker id="wa-arr-acc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L9,5 L0,9 z" fill="var(--fc-acc)"/></marker>
+        <marker id="wa-arr-hit" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L9,5 L0,9 z" fill="var(--fc-hit)"/></marker>
+        <marker id="wa-arr-miss" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L9,5 L0,9 z" fill="var(--fc-miss)"/></marker>
+        <marker id="wa-arr-fly" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L9,5 L0,9 z" fill="var(--fc-fly)"/></marker>
+      </defs>
+      <rect x="10" y="10" width="860" height="166" rx="8" fill="none" stroke="var(--fc-line)" stroke-width="1.2"/>
+      <text x="24" y="27" class="st-lbl strong" style="fill:var(--fc-muted);letter-spacing:0.8px;">HOT PATH, PER REQUEST, &lt;3MS</text>
+      <rect x="24" y="82" width="104" height="44" rx="6" fill="var(--fc-node)" stroke="var(--fc-acc)" stroke-width="1.6"/>
+      <text x="76" y="101" class="st-t">HTTP Request</text>
+      <text x="76" y="116" class="st-s">(lat, lng)</text>
+      <line x1="128" y1="104" x2="150" y2="104" stroke="var(--fc-acc)" stroke-width="1.6" marker-end="url(#wa-arr-acc)"/>
+      <rect x="152" y="82" width="118" height="44" rx="6" fill="var(--fc-node)" stroke="var(--fc-acc)" stroke-width="1.6"/>
+      <text x="211" y="101" class="st-t">lat/lng &rarr; H3 cell</text>
+      <text x="211" y="116" class="st-s">O(1) arithmetic</text>
+      <line x1="270" y1="104" x2="290" y2="104" stroke="var(--fc-acc)" stroke-width="1.6" marker-end="url(#wa-arr-acc)"/>
+      <rect x="292" y="82" width="136" height="44" rx="6" fill="var(--fc-dec)" stroke="var(--fc-acc)" stroke-width="1.6"/>
+      <text x="360" y="101" class="st-t">In Target Cell Set?</text>
+      <text x="360" y="116" class="st-s">map[uint64]bool</text>
+      <path d="M 360 82 L 360 36 L 806 36 L 806 80" fill="none" stroke="var(--fc-node-b)" stroke-width="1.5" marker-end="url(#wa-arr-mut)"/>
+      <text x="582" y="30" class="st-lbl" text-anchor="middle">not targeted</text>
+      <line x1="428" y1="104" x2="460" y2="104" stroke="var(--fc-acc)" stroke-width="1.6" marker-end="url(#wa-arr-acc)"/>
+      <text x="444" y="97" class="st-lbl" text-anchor="middle">yes</text>
+      <rect x="462" y="82" width="108" height="44" rx="6" fill="var(--fc-dec)" stroke="var(--fc-acc)" stroke-width="1.6"/>
+      <text x="516" y="101" class="st-t">Redis GET</text>
+      <text x="516" y="116" class="st-s">key = cell ID</text>
+      <path d="M 516 82 L 516 66 L 604 66" fill="none" stroke="var(--fc-hit)" stroke-width="1.6" marker-end="url(#wa-arr-hit)"/>
+      <text x="556" y="60" class="st-lbl strong" text-anchor="middle" style="fill:var(--fc-hit);">hit</text>
+      <rect x="606" y="45" width="126" height="42" rx="6" fill="var(--fc-hit-bg)" stroke="var(--fc-hit)" stroke-width="1.6"/>
+      <text x="669" y="64" class="st-t">Attach weather</text>
+      <text x="669" y="78" class="st-s" style="fill:var(--fc-hit);">cache hit</text>
+      <path d="M 732 66 L 806 66" fill="none" stroke="var(--fc-hit)" stroke-width="1.5"/>
+      <path d="M 516 126 L 516 141 L 604 141" fill="none" stroke="var(--fc-miss)" stroke-width="1.6" marker-end="url(#wa-arr-miss)"/>
+      <text x="556" y="155" class="st-lbl strong" text-anchor="middle" style="fill:var(--fc-miss);">miss</text>
+      <rect x="606" y="120" width="126" height="42" rx="6" fill="var(--fc-miss-bg)" stroke="var(--fc-miss)" stroke-width="1.6"/>
+      <text x="669" y="139" class="st-t">SADD cells_to_fetch</text>
+      <text x="669" y="153" class="st-s" style="fill:var(--fc-miss);">cache miss</text>
+      <path d="M 732 141 L 806 141 L 806 128" fill="none" stroke="var(--fc-miss)" stroke-width="1.6" marker-end="url(#wa-arr-miss)"/>
+      <rect x="752" y="82" width="108" height="44" rx="6" fill="var(--fc-node)" stroke="var(--fc-acc)" stroke-width="1.6"/>
+      <text x="806" y="108" class="st-t">Forward upstream</text>
+      <rect x="564" y="194" width="228" height="46" rx="6" fill="var(--fc-dec)" stroke="var(--fc-acc)" stroke-width="1.8"/>
+      <text x="678" y="214" class="st-t">Redis</text>
+      <text x="678" y="229" class="st-s">weather cache | cells_to_fetch</text>
+      <path d="M 492 126 L 492 215 L 562 215" fill="none" stroke="var(--fc-acc)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#wa-arr-acc)"/>
+      <text x="484" y="189" class="st-lbl" text-anchor="end">GET</text>
+      <path d="M 669 162 L 669 192" fill="none" stroke="var(--fc-miss)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#wa-arr-miss)"/>
+      <text x="676" y="182" class="st-lbl" text-anchor="start">SADD</text>
+      <path d="M 564 228 L 226 228 L 226 290" fill="none" stroke="var(--fc-node-b)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#wa-arr-mut)"/>
+      <text x="380" y="222" class="st-lbl" text-anchor="middle">SPOP</text>
+      <path d="M 724 292 L 724 242" fill="none" stroke="var(--fc-hit)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#wa-arr-hit)"/>
+      <text x="732" y="274" class="st-lbl" text-anchor="start">SET</text>
+      <rect x="10" y="260" width="860" height="88" rx="8" fill="none" stroke="var(--fc-line)" stroke-width="1.2"/>
+      <text x="24" y="278" class="st-lbl strong" style="fill:var(--fc-muted);letter-spacing:0.8px;">BACKGROUND REFRESHER, EVERY 10S</text>
+      <rect x="24" y="292" width="104" height="44" rx="6" fill="var(--fc-node)" stroke="var(--fc-node-b)" stroke-width="1.5"/>
+      <text x="76" y="311" class="st-t">Ticker</text>
+      <text x="76" y="326" class="st-s">every 10s</text>
+      <line x1="128" y1="314" x2="150" y2="314" stroke="var(--fc-node-b)" stroke-width="1.5" marker-end="url(#wa-arr-mut)"/>
+      <rect x="152" y="292" width="148" height="44" rx="6" fill="var(--fc-node)" stroke="var(--fc-node-b)" stroke-width="1.5"/>
+      <text x="226" y="311" class="st-t">SPOP cells_to_fetch</text>
+      <text x="226" y="326" class="st-s">up to 50 at a time</text>
+      <line x1="300" y1="314" x2="322" y2="314" stroke="var(--fc-node-b)" stroke-width="1.5" marker-end="url(#wa-arr-mut)"/>
+      <rect x="324" y="292" width="122" height="44" rx="6" fill="var(--fc-node)" stroke="var(--fc-node-b)" stroke-width="1.5"/>
+      <text x="385" y="311" class="st-t">Cell &rarr; lat/lng</text>
+      <text x="385" y="326" class="st-s">H3 cell center</text>
+      <line x1="446" y1="314" x2="468" y2="314" stroke="var(--fc-node-b)" stroke-width="1.5" marker-end="url(#wa-arr-mut)"/>
+      <rect x="470" y="292" width="144" height="44" rx="6" fill="var(--fc-fly-bg)" stroke="var(--fc-fly)" stroke-width="1.5"/>
+      <text x="542" y="311" class="st-t">Weather API</text>
+      <text x="542" y="326" class="st-s">slow, seconds, batched</text>
+      <line x1="614" y1="314" x2="636" y2="314" stroke="var(--fc-node-b)" stroke-width="1.5" marker-end="url(#wa-arr-mut)"/>
+      <rect x="638" y="292" width="172" height="44" rx="6" fill="var(--fc-node)" stroke="var(--fc-hit)" stroke-width="1.5"/>
+      <text x="724" y="311" class="st-t">SET weather cache</text>
+      <text x="724" y="326" class="st-s">key = cell ID, TTL 15 min</text>
+    </svg>
+  </div>
+</div>
 
 ## Key Takeaways
 

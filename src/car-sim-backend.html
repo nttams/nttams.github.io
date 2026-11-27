@@ -3,28 +3,30 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Reverse Parking Simulator</title>
+  <title>Car Parking Simulator</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
     body {
       background: #1a1a2e;
-      font-family: 'Segoe UI', sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
       display: flex;
       flex-direction: column;
       height: 100vh;
       overflow: hidden;
       color: #eee;
+      user-select: none;
     }
 
     #hud {
       display: flex;
       align-items: center;
-      gap: 12px;
+      gap: 10px;
       padding: 8px 16px;
       background: #16213e;
       border-bottom: 2px solid #0f3460;
       flex-shrink: 0;
+      flex-wrap: wrap;
     }
 
     #hud h1 {
@@ -32,27 +34,63 @@
       font-weight: 700;
       letter-spacing: 0.04em;
       color: #e94560;
-      margin-right: 8px;
+      margin-right: 4px;
     }
 
     #controls-hint {
-      font-size: 0.75rem;
-      color: #666;
+      font-size: 0.76rem;
+      color: #9aa7bd;
+    }
+
+    .hud-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-left: auto;
+    }
+
+    .hud-btn {
+      padding: 5px 12px;
+      border-radius: 6px;
+      border: 1.5px solid #4d6285;
+      background: transparent;
+      color: #b7c6de;
+      cursor: pointer;
+      font-size: 0.8rem;
+      font-weight: 600;
+      transition: all 0.15s;
+    }
+    .hud-btn:hover {
+      border-color: #88a4cc;
+      color: #fff;
+    }
+    .hud-btn.active {
+      border-color: #f1c40f;
+      background: rgba(241, 196, 15, 0.14);
+      color: #f1c40f;
+    }
+    .hud-btn.auto-btn {
+      border-color: #34d399;
+      color: #34d399;
+    }
+    .hud-btn.auto-btn:hover {
+      background: rgba(52, 211, 153, 0.16);
+      color: #6ee7b7;
+    }
+    .hud-btn.auto-btn.running {
+      border-color: #34d399;
+      background: #10b981;
+      color: #0b1929;
     }
 
     #reset-btn {
-      padding: 6px 16px;
-      border-radius: 6px;
-      border: 2px solid #53d8fb;
-      background: transparent;
+      border-color: #53d8fb;
       color: #53d8fb;
-      cursor: pointer;
-      font-size: 0.85rem;
-      font-weight: 600;
-      margin-left: auto;
-      transition: all 0.15s;
     }
-    #reset-btn:hover { background: #53d8fb; color: #16213e; }
+    #reset-btn:hover {
+      background: #53d8fb;
+      color: #16213e;
+    }
 
     #canvas-wrap {
       position: relative;
@@ -71,8 +109,14 @@
 
 <div id="hud">
   <h1>🚗 Parking Sim</h1>
-  <span id="controls-hint">↑↓ accelerate · ←→ steer</span>
-  <button id="reset-btn">Reset</button>
+  <span id="controls-hint">↑↓ / WS drive · ←→ / AD steer · Space brake · C center · R reset</span>
+  <div class="hud-actions">
+    <button id="auto-parallel-btn" class="hud-btn auto-btn" title="Demonstrate proper reverse parallel parking">Auto Parallel</button>
+    <button id="auto-vertical-btn" class="hud-btn auto-btn" title="Demonstrate proper 90° reverse bay parking">Auto Vertical</button>
+    <button id="obstacles-btn" class="hud-btn active" title="Toggle parked neighbor cars">Parked Cars: ON</button>
+    <button id="guides-btn" class="hud-btn" title="Show Ackermann wheel axes, ICR, and swept arcs">Ackermann Guides: OFF</button>
+    <button id="reset-btn" class="hud-btn">Reset</button>
+  </div>
 </div>
 
 <div id="canvas-wrap">
@@ -81,217 +125,851 @@
 
 <script>
 // ═══════════════════════════════════════════════════════════════════
-//  CONSTANTS
+//  REAL-WORLD VEHICLE SPECIFICATIONS (Mid-size sedan, SI units: m, s, rad)
 // ═══════════════════════════════════════════════════════════════════
-// Car dimensions are recomputed in buildScenario() to scale with canvas.
-let CAR_W = 28, CAR_L = 54, WB = 34;
+// Proportions match a real ~4.65 m sedan (e.g., Camry / Accord / Civic sedan):
+//   Width/Length  = 1.82 / 4.65 = 0.391  (real sedans: 0.38–0.41)
+//   Wheelbase/Len = 2.75 / 4.65 = 0.591  (real sedans: 0.57–0.60)
+//   Track/Width   = 1.56 / 1.82 = 0.857  (real sedans: 0.83–0.87)
+//   Overhangs     = 0.97 m front (20.9%) + 2.75 m WB + 0.93 m rear (20.0%) = 4.65 m
+const CAR_L          = 4.65;
+const CAR_W          = 1.82;
+const WB             = 2.75;
+const FRONT_OVERHANG = 0.97;
+const REAR_OVERHANG  = 0.93;
+const TRACK_W        = 1.56;
+const WHEEL_D        = 0.67; // 215/55 R17 tire outer diameter
+const WHEEL_W        = 0.23; // tire tread width
 
-const MAX_STEER  = 38 * Math.PI / 180;
-const STEER_RATE = 0.4 * Math.PI / 180;
-const MAX_SPD    = 3.2;
-const ACCEL      = 0.13;
-const FRICTION   = 0.91;
+// Distance from canonical rear-axle midpoint (car.x, car.y) forward to body center.
+// Rear bumper sits at -REAR_OVERHANG; front bumper sits at +(WB + FRONT_OVERHANG).
+const REAR_AXLE_TO_CENTER = CAR_L / 2 - REAR_OVERHANG; // 1.395 m
+// Local Y positions in drawCar() where -y is forward and +y is rear:
+const AXLE_R_LOCAL_Y =  REAR_AXLE_TO_CENTER;            // +1.395 m
+const AXLE_F_LOCAL_Y =  REAR_AXLE_TO_CENTER - WB;       // -1.355 m
 
 // ═══════════════════════════════════════════════════════════════════
-//  DOM
+//  STEERING & LONGITUDINAL DYNAMICS (SI units)
 // ═══════════════════════════════════════════════════════════════════
-const canvas = document.getElementById('c');
-const ctx    = canvas.getContext('2d');
-const wrap   = document.getElementById('canvas-wrap');
+// Mechanical inner-wheel lock ~41.1 deg => equivalent bicycle angle ~35.0 deg
+// (outer front wheel at full lock ~30.3 deg, curb-to-curb radius ~5.45 m).
+const MAX_STEER           = 35 * Math.PI / 180;
+const STEER_WHEEL_MAX_DEG = 450;  // ±1.25 turns (2.5 turns lock-to-lock)
+
+// Progressive variable-ratio rack: f(u) = (1 - p)*u + p*u^3
+// On-center slope = 0.62 (~20.7:1 ratio, calm for highway stability)
+// Near-lock slope = 1.76 (~7.3:1 ratio, 2.84x faster for tight parking/corners)
+const STEER_PROGRESSIVE   = 0.38;
+
+// Speed-sensitive steering wheel turn rate (normalized steerInput units / sec)
+const BASE_STEER_RATE     = 1.15; // center -> full lock in ~0.87s at parking speed
+const STEER_SPEED_REF     = 6.5;  // m/s (~23 km/h) transition speed
+const MIN_SPEED_SCALE     = 0.22; // ~4.5x slower input rate at highway speeds
+const MAX_LAT_ACCEL       = 7.5;  // m/s^2 (~0.76g dry tire grip limit)
+const CASTER_RETURN_GAIN  = 0.42; // forward-speed caster self-centering gain
+
+// Longitudinal speed & acceleration (m/s and m/s^2)
+const MAX_FWD_SPEED       = 14.0; // ~50 km/h (allows testing cruising vs parking speeds)
+const MAX_REV_SPEED       = 3.8;  // ~13.7 km/h realistic reverse gear
+const FWD_ACCEL           = 3.4;  // smooth throttle
+const REV_ACCEL           = 2.4;  // precise reverse throttle
+const BRAKE_DECEL         = 9.2;  // strong foot brake
+const ROLLING_DECEL       = 1.1;  // coasting rolling resistance
+const AERO_DRAG           = 0.022;// quadratic drag (1/m)
+const SHIFT_HOLD_TIME     = 0.16; // brief pause at 0 m/s before auto-shifting Fwd <-> Rev
+
+// ═══════════════════════════════════════════════════════════════════
+//  WORLD LAYOUT CONSTANTS (Meters, centered around world (0, 0))
+// ═══════════════════════════════════════════════════════════════════
+const WORLD_W_MIN = 30.0; // minimum visible road length (~6.5 car lengths)
+const WORLD_H_MIN = 18.8; // fits sidewalk + parallel + 2-lane road + vertical bays + margin
+
+// Vertical bands (y increases downward):
+const ROAD_TOP       = -4.20;
+const ROAD_BOTTOM    =  3.20; // 7.40 m road = two 3.70 m lanes
+const ROAD_H         = ROAD_BOTTOM - ROAD_TOP;
+const LANE_H         = ROAD_H / 2;
+
+const PAR_BAY_DEPTH  = 2.35;  // standard parallel stall width (2.0–2.5 m)
+const PAR_BAY_LEN    = 6.20;  // standard parallel stall length (~1.33 x CAR_L)
+const PAR_TOP        = ROAD_TOP - PAR_BAY_DEPTH; // -6.55 m (curb line)
+const CURB_H         = 0.30;
+const SIDEWALK_TOP   = PAR_TOP - CURB_H - 2.00;  // -8.85 m
+
+const VERT_BAY_W     = 2.60;  // standard 90-deg bay width (2.4–2.6 m)
+const VERT_BAY_H     = 5.30;  // standard 90-deg bay depth (5.0–5.4 m)
+const VERT_BAY_COUNT = 5;     // middle bay (index 2) is the target
+const VERT_BOTTOM    = ROAD_BOTTOM + VERT_BAY_H; // +8.50 m
+
+// ═══════════════════════════════════════════════════════════════════
+//  DOM & VIEWPORT STATE
+// ═══════════════════════════════════════════════════════════════════
+const canvas          = document.getElementById('c');
+const ctx             = canvas.getContext('2d');
+const wrap            = document.getElementById('canvas-wrap');
+const autoParallelBtn = document.getElementById('auto-parallel-btn');
+const autoVerticalBtn = document.getElementById('auto-vertical-btn');
+const obstaclesBtn    = document.getElementById('obstacles-btn');
+const guidesBtn       = document.getElementById('guides-btn');
+const resetBtn        = document.getElementById('reset-btn');
+
+let cssW = 800, cssH = 600, dpr = 1;
+let PPM = 30; // pixels per meter
+let worldHalfW = WORLD_W_MIN / 2;
+let worldHalfH = WORLD_H_MIN / 2;
+
+let showObstacles = true;
+let showGuides    = false;
 
 function resizeCanvas() {
-  canvas.width  = wrap.clientWidth;
-  canvas.height = wrap.clientHeight;
+  cssW = Math.max(1, wrap.clientWidth);
+  cssH = Math.max(1, wrap.clientHeight);
+  dpr  = Math.min(window.devicePixelRatio || 1, 2);
+
+  canvas.width  = Math.round(cssW * dpr);
+  canvas.height = Math.round(cssH * dpr);
+
+  PPM        = Math.min(cssW / WORLD_W_MIN, cssH / WORLD_H_MIN);
+  worldHalfW = cssW / (2 * PPM);
+  worldHalfH = cssH / (2 * PPM);
+
+  rebuildScenario(false);
 }
-window.addEventListener('resize', () => { resizeCanvas(); buildScenario(); });
-resizeCanvas();
+window.addEventListener('resize', resizeCanvas);
 
 // ═══════════════════════════════════════════════════════════════════
 //  INPUT
 // ═══════════════════════════════════════════════════════════════════
-const keys = { up: false, down: false, left: false, right: false };
-document.addEventListener('keydown', e => {
-  if (e.key === 'ArrowUp')    { keys.up    = true; e.preventDefault(); }
-  if (e.key === 'ArrowDown')  { keys.down  = true; e.preventDefault(); }
-  if (e.key === 'ArrowLeft')  { keys.left  = true; e.preventDefault(); }
-  if (e.key === 'ArrowRight') { keys.right = true; e.preventDefault(); }
-});
-document.addEventListener('keyup', e => {
-  if (e.key === 'ArrowUp')    keys.up    = false;
-  if (e.key === 'ArrowDown')  keys.down  = false;
-  if (e.key === 'ArrowLeft')  keys.left  = false;
-  if (e.key === 'ArrowRight') keys.right = false;
+const keys = {
+  up: false, down: false, left: false, right: false,
+  brake: false, center: false,
+};
+
+function handleKey(e, pressed) {
+  const k = e.key;
+  let drivingKey = false;
+  if (k === 'ArrowUp' || k === 'w' || k === 'W') {
+    keys.up = pressed; drivingKey = true;
+    if (k.startsWith('Arrow')) e.preventDefault();
+  } else if (k === 'ArrowDown' || k === 's' || k === 'S') {
+    keys.down = pressed; drivingKey = true;
+    if (k.startsWith('Arrow')) e.preventDefault();
+  } else if (k === 'ArrowLeft' || k === 'a' || k === 'A') {
+    keys.left = pressed; drivingKey = true;
+    if (k.startsWith('Arrow')) e.preventDefault();
+  } else if (k === 'ArrowRight' || k === 'd' || k === 'D') {
+    keys.right = pressed; drivingKey = true;
+    if (k.startsWith('Arrow')) e.preventDefault();
+  } else if (k === ' ') {
+    keys.brake = pressed; drivingKey = true;
+    e.preventDefault();
+  } else if (k === 'c' || k === 'C') {
+    keys.center = pressed; drivingKey = true;
+  } else if (pressed && (k === 'r' || k === 'R')) {
+    stopAutoPark();
+    resetCar();
+  }
+  if (pressed && drivingKey && autoPark.active) {
+    stopAutoPark();
+  }
+}
+
+document.addEventListener('keydown', e => handleKey(e, true));
+document.addEventListener('keyup',   e => handleKey(e, false));
+window.addEventListener('blur', () => {
+  for (const prop in keys) keys[prop] = false;
 });
 
 // ═══════════════════════════════════════════════════════════════════
-//  CAR STATE  — rear-axle midpoint is the canonical position
+//  CAR STATE — rear-axle midpoint (x, y) in meters
 // ═══════════════════════════════════════════════════════════════════
-let car     = { x: 0, y: 0, heading: 0, speed: 0, steer: 0 };
+const SPAWN_X       = -10.5;
+const SPAWN_Y       = ROAD_TOP + LANE_H * 1.5; // right-hand lane moving right (+1.35 m)
+const SPAWN_HEADING = 0;
+
+let car = {
+  x: SPAWN_X,
+  y: SPAWN_Y,
+  heading: SPAWN_HEADING,
+  speed: 0,           // signed longitudinal velocity (m/s), + forward, - reverse
+  steerInput: 0,      // normalized steering wheel position [-1, +1]
+  steer: 0,           // equivalent front-axle bicycle angle (rad)
+  leftWheel: 0,       // Ackermann left front wheel angle (rad)
+  rightWheel: 0,      // Ackermann right front wheel angle (rad)
+  braking: false,
+  reversing: false,
+  shiftHold: 0,       // brief delay at v=0 before switching direction
+  steerSpeedScale: 1, // live speed-sensitivity factor (for telemetry)
+  steerRatio: 20.7,   // live instantaneous steering ratio (for telemetry)
+};
 let prevCar = { ...car };
-let spawnX = 0, spawnY = 0, spawnHeading = 0;
+let collisionFlash = 0;
 
 function resetCar() {
-  car     = { x: spawnX, y: spawnY, heading: spawnHeading, speed: 0, steer: 0 };
+  car = {
+    x: SPAWN_X,
+    y: SPAWN_Y,
+    heading: SPAWN_HEADING,
+    speed: 0,
+    steerInput: 0,
+    steer: 0,
+    leftWheel: 0,
+    rightWheel: 0,
+    braking: false,
+    reversing: false,
+    shiftHold: 0,
+    steerSpeedScale: 1,
+    steerRatio: instantaneousSteeringRatio(0),
+  };
   prevCar = { ...car };
+  collisionFlash = 0;
 }
 
 // ═══════════════════════════════════════════════════════════════════
-//  SCENARIO DATA
+//  ACKERMANN & PROGRESSIVE STEERING MATH
 // ═══════════════════════════════════════════════════════════════════
-// Each target zone: { x, y, w, h, label }  — axis-aligned AABB
-let targets   = [];
-let obstacles = [];   // static cars: { x, y, w, h, angle, color }
-let walls     = [];   // solid rects: { x, y, w, h }
-let roadStripes = [];
+// Maps normalized steering wheel position u in [-1, 1] to equivalent front-axle
+// steering angle delta (rad) using a smooth progressive (variable-ratio) rack.
+function progressiveSteer(u) {
+  const c = Math.max(-1, Math.min(1, u));
+  return MAX_STEER * ((1 - STEER_PROGRESSIVE) * c + STEER_PROGRESSIVE * c * c * c);
+}
 
-// Layout geometry shared between build and draw
-let roadTop = 0, roadBottom = 0;
-// Parallel parking curb Y (needed for drawing)
-let curbY = 0;
-// Vertical bay area bounds (for drawing the tarmac)
-let bayAreaTop = 0, bayAreaH = 0;
+// Inverse of progressiveSteer: given |delta| in [0, MAX_STEER], returns u in [0, 1].
+function inverseProgressiveSteer(absDelta) {
+  const target = Math.max(0, Math.min(1, absDelta / MAX_STEER));
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 16; i++) {
+    const mid = (lo + hi) * 0.5;
+    const val = (1 - STEER_PROGRESSIVE) * mid + STEER_PROGRESSIVE * mid * mid * mid;
+    if (val < target) lo = mid; else hi = mid;
+  }
+  return (lo + hi) * 0.5;
+}
 
-// ─────────────────────────────────────────────────────────────────
-function buildScenario() {
-  const W = canvas.width, H = canvas.height;
+// Instantaneous steering ratio = d(steeringWheelDeg) / d(roadWheelDeg).
+function instantaneousSteeringRatio(u) {
+  const slope = (1 - STEER_PROGRESSIVE) + 3 * STEER_PROGRESSIVE * u * u;
+  const maxSteerDeg = MAX_STEER * 180 / Math.PI;
+  return STEER_WHEEL_MAX_DEG / (maxSteerDeg * slope);
+}
 
-  // Scale car so it always looks proportional to the road.
-  CAR_L   = Math.round(Math.min(W, H) * 0.10);
-  CAR_W   = Math.round(CAR_L * 0.52);
-  WB      = Math.round(CAR_L * 0.63);
-  targets     = [];
-  obstacles   = [];
-  walls       = [];
-  roadStripes = [];
+// Exact Ackermann geometry: inner wheel turns sharper than outer wheel so all
+// four wheel axes intersect at a common Instantaneous Center of Rotation (ICR).
+// Signed convention: delta > 0 = turning right (+clockwise in canvas coords).
+function ackermannAngles(delta) {
+  if (Math.abs(delta) < 1e-5) {
+    return { left: 0, right: 0, radius: Infinity };
+  }
+  const R = WB / Math.tan(delta); // signed turning radius from rear-axle midpoint
+  const halfT = TRACK_W / 2;
+  return {
+    left:   Math.atan(WB / (R + halfT)),
+    right:  Math.atan(WB / (R - halfT)),
+    radius: R,
+  };
+}
 
-  // Road is a horizontal band in the vertical centre of the canvas.
-  // 4 lanes = ~6.4 car-widths (2 lanes each direction)
-  const roadH = Math.round(CAR_W * 6.4);
-  roadTop    = Math.round(H * 0.30);
-  roadBottom = roadTop + roadH;
+// ═══════════════════════════════════════════════════════════════════
+//  SCENARIO DATA (All coordinates in meters, origin at world center)
+// ═══════════════════════════════════════════════════════════════════
+let targets   = []; // { x, y, w, h, label } axis-aligned AABB
+let obstacles = []; // static parked cars: { x, y, w, h, angle, color }
+let walls     = []; // solid rects: { x, y, w, h }
 
-  // ── Top area: PARALLEL PARKING (above the road) ──────────────────
-  // Parked cars sit flush against the top edge of the road, leaving a
-  // gap in the middle that the player must reverse into.
-  curbY = roadTop; // parallel curb == top edge of road
+function rebuildScenario(shouldReset) {
+  targets   = [];
+  obstacles = [];
+  walls     = [];
 
-  const gapW   = CAR_L + Math.round(CAR_L * 0.6); // generous gap
-  const gapX   = (W - gapW) / 2;
-  const parY   = roadTop - Math.round(CAR_W * 0.5); // parked-car centre y
+  const wallSpanW = Math.max(WORLD_W_MIN, worldHalfW * 2) + 4;
+  const boundX    = Math.max(WORLD_W_MIN / 2 - 0.35, worldHalfW - 0.35);
 
-  // Target zone for parallel park
-  const tzH = Math.round(CAR_W * 1.1);
+  // ── 1. Parallel parking zone (north side of road, flush with curb) ──
+  const parInset = 0.05;
   targets.push({
-    x: gapX + 4,
-    y: roadTop - tzH,
-    w: gapW - 8,
-    h: tzH,
+    x: -PAR_BAY_LEN / 2 + parInset,
+    y: PAR_TOP + parInset,
+    w: PAR_BAY_LEN - parInset * 2,
+    h: PAR_BAY_DEPTH - parInset * 2,
     label: 'PARALLEL',
   });
 
+  // Top curb wall (bottom face sits flush at PAR_TOP = -6.55 m)
+  walls.push({ x: 0, y: PAR_TOP - CURB_H / 2, w: wallSpanW, h: CURB_H });
 
-  // Solid top wall (above parked cars)
-  walls.push({ x: W / 2, y: roadTop - CAR_W - 16, w: W, h: 10 });
+  // Parked neighbor cars flanking the parallel parking gap
+  if (showObstacles) {
+    const parCarY   = PAR_TOP + PAR_BAY_DEPTH / 2;
+    const gapEdgeX  = PAR_BAY_LEN / 2 + 0.05; // 3.15 m
+    const parColors = ['#3b82f6', '#64748b', '#10b981', '#8b5cf6'];
 
-  // ── Bottom area: VERTICAL PARKING (below the road) ───────────────
-  // Three bays; the centre one is the target.  Flanking bays have
-  // parked cars.
-  const bayW  = Math.round(CAR_W * 1.6);
-  const bayH  = Math.round(CAR_L * 1.35);
-  bayAreaTop  = roadBottom;
-  bayAreaH    = bayH + 10;
+    // Left (behind gap) parked cars
+    const rearCar1X = -gapEdgeX - CAR_L / 2;
+    obstacles.push({ x: rearCar1X, y: parCarY, w: CAR_W, h: CAR_L, angle: Math.PI / 2, color: parColors[0] });
+    const rearCar2X = rearCar1X - CAR_L - 1.2;
+    if (rearCar2X - CAR_L / 2 > -boundX + 0.5) {
+      obstacles.push({ x: rearCar2X, y: parCarY, w: CAR_W, h: CAR_L, angle: Math.PI / 2, color: parColors[1] });
+    }
 
-  // Centre the cluster of 3 bays
-  const clusterW = bayW * 3;
-  const bayStartX = (W - clusterW) / 2;
+    // Right (ahead of gap) parked cars
+    const frontCar1X = gapEdgeX + CAR_L / 2;
+    obstacles.push({ x: frontCar1X, y: parCarY, w: CAR_W, h: CAR_L, angle: Math.PI / 2, color: parColors[2] });
+    const frontCar2X = frontCar1X + CAR_L + 1.2;
+    if (frontCar2X + CAR_L / 2 < boundX - 0.5) {
+      obstacles.push({ x: frontCar2X, y: parCarY, w: CAR_W, h: CAR_L, angle: Math.PI / 2, color: parColors[3] });
+    }
+  }
 
-  for (let i = 0; i < 3; i++) {
-    const bx = bayStartX + i * bayW;
-    const cx = bx + bayW / 2;
-    const cy = roadBottom + bayH / 2;
+  // ── 2. Perpendicular parking bays (south side of road) ──
+  const clusterW  = VERT_BAY_W * VERT_BAY_COUNT;
+  const bayStartX = -clusterW / 2;
+  const targetIdx = Math.floor(VERT_BAY_COUNT / 2); // middle bay (index 2)
+  const bayColors = ['#e67e22', '#2980b9', null, '#c0392b', '#16a085'];
 
-    if (i === 1) {
-      // Middle bay → target zone
+  for (let i = 0; i < VERT_BAY_COUNT; i++) {
+    const bx = bayStartX + i * VERT_BAY_W;
+    if (i === targetIdx) {
       targets.push({
-        x: bx + 4,
-        y: roadBottom + 4,
-        w: bayW - 8,
-        h: bayH - 8,
+        x: bx + 0.05,
+        y: ROAD_BOTTOM + 0.05,
+        w: VERT_BAY_W - 0.10,
+        h: VERT_BAY_H - 0.10,
         label: 'VERTICAL',
       });
+    } else if (showObstacles) {
+      // Parked sedans centered in flanking bays (alternating nose-in / backed-in)
+      const cx = bx + VERT_BAY_W / 2;
+      const cy = ROAD_BOTTOM + VERT_BAY_H / 2 + 0.05;
+      const angle = (i % 2 === 0) ? 0 : Math.PI;
+      obstacles.push({ x: cx, y: cy, w: CAR_W, h: CAR_L, angle, color: bayColors[i] });
     }
   }
 
-  // Bottom wall
-  walls.push({ x: W / 2, y: roadBottom + bayH + 8, w: W, h: 10 });
+  // Bottom curb wall (top face sits flush at VERT_BOTTOM = +8.50 m)
+  walls.push({ x: 0, y: VERT_BOTTOM + CURB_H / 2, w: wallSpanW, h: CURB_H });
 
-  // ── Spawn: centre of road, facing right ──────────────────────────
-  spawnX       = W * 0.15;
-  spawnY       = roadTop + roadH / 2;
-  spawnHeading = 0;
-  resetCar();
+  // Left and right world boundary walls (keep car inside visible road)
+  const sideWallH = (VERT_BOTTOM - PAR_TOP) + 4;
+  const sideWallY = (PAR_TOP + VERT_BOTTOM) / 2;
+  walls.push({ x: -boundX - 0.25, y: sideWallY, w: 0.50, h: sideWallH });
+  walls.push({ x:  boundX + 0.25, y: sideWallY, w: 0.50, h: sideWallH });
 
-  // 3 lane-divider dash rows for 4 lanes
-  const laneH = roadH / 4;
-  for (let lane = 1; lane <= 3; lane++) {
-    const dashY = roadTop + laneH * lane - 3;
-    for (let sx = 40; sx < W; sx += 90) {
-      roadStripes.push({ x: sx, y: dashY, w: 50, h: 6 });
-    }
+  if (shouldReset) {
+    resetCar();
+  } else {
+    // Keep car inside updated horizontal bounds if the window shrank
+    const maxCarX = boundX - CAR_L * 0.6;
+    if (car.x < -maxCarX) car.x = -maxCarX;
+    if (car.x >  maxCarX) car.x =  maxCarX;
   }
 }
 
 // ═══════════════════════════════════════════════════════════════════
-//  BICYCLE MODEL PHYSICS
+//  AUTO-PARKING CONTROLLER (Textbook Parallel & 90° Vertical Reverse)
 // ═══════════════════════════════════════════════════════════════════
-// r = L / tan(δ)   — turning radius from rear axle
-// ω = v / r        — angular velocity (rad/frame)
-// heading += ω
-// x += v·cos(heading),  y += v·sin(heading)
+const PAR_GOAL_X      = -REAR_AXLE_TO_CENTER;            // -1.395 m (body centered at x=0)
+const PAR_GOAL_Y      = PAR_TOP + PAR_BAY_DEPTH / 2;     // -5.375 m
+const PAR_ARC_GOAL_Y  = -5.20;                           // 100% inside bay with clean front-corner clearance
+const PAR_APPROACH_Y  = -2.95;                           // ~0.60 m side clearance from front car (textbook)
+const PAR_TURN_DELTA  = MAX_STEER;                       // full 35° lock for tight urban parallel bay
+const PAR_R           = WB / Math.tan(PAR_TURN_DELTA);   // ~3.927 m
 
-function updatePhysics() {
-  if (keys.left)  car.steer = Math.max(car.steer - STEER_RATE, -MAX_STEER);
-  if (keys.right) car.steer = Math.min(car.steer + STEER_RATE,  MAX_STEER);
+const VERT_GOAL_X     = 0;
+const VERT_GOAL_Y     = ROAD_BOTTOM + VERT_BAY_H / 2 + REAR_AXLE_TO_CENTER; // +7.245 m
+const VERT_APPROACH_Y = 1.00;                            // right-hand approach lane
+const VERT_TURN_DELTA = 33.8 * Math.PI / 180;
+const VERT_R_NOM      = WB / Math.tan(VERT_TURN_DELTA);  // ~4.11 m
 
-  if (keys.up)   car.speed = Math.min(car.speed + ACCEL,  MAX_SPD);
-  if (keys.down) car.speed = Math.max(car.speed - ACCEL, -MAX_SPD);
+let autoPark = {
+  active: false,
+  mode: null,          // 'parallel' | 'vertical'
+  phase: 0,
+  stepLabel: '',
+  stepIndex: 0,
+  stepTotal: 0,
+  done: false,
+  doneBannerTimer: 0,
+  // Dynamically computed maneuver parameters
+  stopX: 0,
+  alpha: 0,
+  arc1Input: 0,
+  arc2Input: 0,
+  arc2R: PAR_R,
+  vertInput: 0,
+  vertR: VERT_R_NOM,
+};
 
-  car.speed *= FRICTION;
-  if (Math.abs(car.speed) < 0.01) car.speed = 0;
+function updateAutoButtons() {
+  const parOn  = autoPark.active && autoPark.mode === 'parallel';
+  const vertOn = autoPark.active && autoPark.mode === 'vertical';
+  autoParallelBtn.classList.toggle('running', parOn);
+  autoVerticalBtn.classList.toggle('running', vertOn);
+  autoParallelBtn.textContent = parOn  ? 'Stop Parallel' : 'Auto Parallel';
+  autoVerticalBtn.textContent = vertOn ? 'Stop Vertical' : 'Auto Vertical';
+}
 
+function stopAutoPark(keepBanner = false) {
+  autoPark.active = false;
+  autoPark.mode   = null;
+  if (!keepBanner) {
+    autoPark.done = false;
+    autoPark.stepLabel = '';
+    autoPark.doneBannerTimer = 0;
+  }
+  updateAutoButtons();
+}
+
+function startAutoPark(mode) {
+  // Clicking the already-running mode toggles it off cleanly
+  if (autoPark.active && autoPark.mode === mode) {
+    stopAutoPark(false);
+    return;
+  }
+
+  // Start cleanly from the road spawn lane for a reliable textbook demonstration
+  resetCar();
+  autoPark.active = true;
+  autoPark.mode   = mode;
+  autoPark.phase  = 0;
+  autoPark.done   = false;
+  autoPark.doneBannerTimer = 0;
+
+  if (mode === 'parallel') {
+    const dyNom    = PAR_APPROACH_Y - PAR_ARC_GOAL_Y;
+    const alphaNom = Math.acos(1 - dyNom / (2 * PAR_R));
+    const dxNom    = 2 * PAR_R * Math.sin(alphaNom);
+    const landX    = -2.14; // rear bumper at -3.07 m (clears rear & front car corners cleanly)
+    autoPark.stopX     = landX + dxNom;
+    autoPark.alpha     = alphaNom;
+    autoPark.arc1Input = -1.0;
+    autoPark.arc2Input =  1.0;
+    autoPark.arc2R     = PAR_R;
+    autoPark.stepTotal = 4;
+    autoPark.stepIndex = 1;
+    autoPark.stepLabel = 'Pull alongside front car (align rear bumpers)';
+  } else {
+    autoPark.stopX     = VERT_R_NOM;
+    autoPark.vertR     = VERT_R_NOM;
+    autoPark.vertInput = inverseProgressiveSteer(VERT_TURN_DELTA);
+    autoPark.stepTotal = 3;
+    autoPark.stepIndex = 1;
+    autoPark.stepLabel = 'Drive past target bay to 90° turn-in point';
+  }
+  updateAutoButtons();
+}
+
+function normalizeAngle(a) {
+  while (a >  Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+// Cosine S-curve lane-change reference y(x) and slope heading(x)
+function laneChangeRef(x, x0, x1, y0, y1) {
+  if (x <= x0) return { y: y0, theta: 0 };
+  if (x >= x1) return { y: y1, theta: 0 };
+  const span = x1 - x0;
+  const t    = (x - x0) / span;
+  const y    = y0 + (y1 - y0) * 0.5 * (1 - Math.cos(Math.PI * t));
+  const dydx = (y1 - y0) * 0.5 * (Math.PI / span) * Math.sin(Math.PI * t);
+  return { y, theta: Math.atan(dydx) };
+}
+
+// Smooth stopping-distance speed profile (m/s)
+function approachSpeed(remainingDist, maxSpd, decel = 2.2) {
+  if (remainingDist <= 0.015) return 0;
+  const vBrake = Math.sqrt(2 * decel * remainingDist);
+  return Math.max(0.26, Math.min(maxSpd, vBrake));
+}
+
+// Pure Pursuit steering angle to track y = laneChangeRef(x) cleanly with zero overshoot
+function purePursuitLaneSteer(x0, x1, y0, y1) {
+  const ld    = Math.max(3.4, 1.05 * Math.abs(car.speed));
+  const lookX = car.x + ld;
+  const lookY = laneChangeRef(lookX, x0, x1, y0, y1).y;
+  const alpha = normalizeAngle(Math.atan2(lookY - car.y, lookX - car.x) - car.heading);
+  const delta = Math.atan2(2 * WB * Math.sin(alpha), ld);
+  const clamped = Math.max(-MAX_STEER, Math.min(MAX_STEER, delta));
+  return Math.sign(clamped) * inverseProgressiveSteer(Math.abs(clamped));
+}
+
+// Compute desired virtual steering input [-1, 1] and desired signed speed (m/s)
+function computeAutoControl() {
+  let targetSteerInput = car.steerInput;
+  let targetSpeed      = 0;
+
+  if (autoPark.mode === 'parallel') {
+    if (autoPark.phase === 0) {
+      // Step 1: Smooth lane change & pull alongside front parked car
+      autoPark.stepIndex = 1;
+      autoPark.stepLabel = 'Pull alongside front car (align rear bumpers)';
+      const remX = autoPark.stopX - car.x;
+      targetSpeed = approachSpeed(remX, 3.2, 2.0);
+      targetSteerInput = purePursuitLaneSteer(SPAWN_X, 0.2, SPAWN_Y, PAR_APPROACH_Y);
+
+      if (remX <= 0.04 && Math.abs(car.speed) < 0.04) {
+        // Compute exact S-curve inflection angle from actual lateral distance
+        const dy = Math.max(0.4, car.y - PAR_ARC_GOAL_Y);
+        autoPark.alpha = Math.acos(Math.max(-0.85, Math.min(0.99, 1 - dy / (2 * PAR_R))));
+        autoPark.phase = 1;
+      }
+    } else if (autoPark.phase === 1) {
+      // Step 2a: Dry-steer full LEFT lock while holding brake
+      autoPark.stepIndex = 2;
+      autoPark.stepLabel = 'Turn full left lock, prepare to reverse in';
+      targetSpeed      = 0;
+      targetSteerInput = autoPark.arc1Input;
+      if (Math.abs(car.steerInput - targetSteerInput) < 0.012 && Math.abs(car.speed) < 0.03) {
+        autoPark.phase = 2;
+      }
+    } else if (autoPark.phase === 2) {
+      // Step 2b: Reverse along Arc 1 until reaching inflection angle alpha
+      autoPark.stepIndex = 2;
+      autoPark.stepLabel = `Reverse with left lock to ${Math.round(autoPark.alpha * 180 / Math.PI)}° angle`;
+      targetSteerInput = autoPark.arc1Input;
+      const remAngle   = autoPark.alpha - car.heading;
+      const remDist    = Math.max(0, remAngle) * PAR_R;
+      targetSpeed      = -approachSpeed(remDist, 1.9, 1.8);
+
+      if (remAngle <= 0.005 && Math.abs(car.speed) < 0.04) {
+        // Recompute exact Arc 2 radius so car lands cleanly inside the parallel bay
+        const remY  = Math.max(0.15, car.y - PAR_ARC_GOAL_Y);
+        const denom = Math.max(0.05, 1 - Math.cos(car.heading));
+        const rMin  = WB / Math.tan(MAX_STEER);
+        const r2    = Math.max(rMin, Math.min(rMin * 1.15, remY / denom));
+        const d2    = Math.atan(WB / r2);
+        autoPark.arc2R     = r2;
+        autoPark.arc2Input = Math.min(1, inverseProgressiveSteer(d2));
+        autoPark.phase     = 3;
+      }
+    } else if (autoPark.phase === 3) {
+      // Step 3a: Dry-steer full RIGHT lock while holding brake
+      autoPark.stepIndex = 3;
+      autoPark.stepLabel = 'Counter-steer right lock to swing nose in';
+      targetSpeed      = 0;
+      targetSteerInput = autoPark.arc2Input;
+      if (Math.abs(car.steerInput - targetSteerInput) < 0.012 && Math.abs(car.speed) < 0.03) {
+        autoPark.phase = 4;
+      }
+    } else if (autoPark.phase === 4) {
+      // Step 3b: Reverse along Arc 2 until parallel with curb (heading -> 0)
+      autoPark.stepIndex = 3;
+      autoPark.stepLabel = 'Reverse with right lock until parallel to curb';
+      targetSteerInput = autoPark.arc2Input;
+      const remAngle   = car.heading;
+      const remDist    = Math.max(0, remAngle) * autoPark.arc2R;
+      targetSpeed      = -approachSpeed(remDist, 1.7, 1.8);
+
+      if (remAngle <= 0.006 && Math.abs(car.speed) < 0.04) {
+        autoPark.phase = 5;
+      }
+    } else if (autoPark.phase === 5) {
+      // Step 4a: Straighten wheels to 0°
+      autoPark.stepIndex = 4;
+      autoPark.stepLabel = 'Straighten wheels & pull forward to center';
+      targetSpeed      = 0;
+      targetSteerInput = 0;
+      if (Math.abs(car.steerInput) < 0.012 && Math.abs(car.speed) < 0.03) {
+        autoPark.phase = 6;
+      }
+    } else if (autoPark.phase === 6) {
+      // Step 4b: Creep forward to center cleanly between front & rear cars
+      autoPark.stepIndex = 4;
+      autoPark.stepLabel = 'Straighten wheels & pull forward to center';
+      const dx  = PAR_GOAL_X - car.x;
+      const dir = dx >= 0 ? 1 : -1;
+      targetSpeed = dir * approachSpeed(Math.abs(dx), 1.2, 1.6);
+
+      // Gentle trim to keep heading = 0 and y = PAR_GOAL_Y
+      const errY  = car.y - PAR_GOAL_Y;
+      const delta = Math.max(-0.18, Math.min(0.18,
+        -car.heading * 1.4 - dir * errY * 0.6
+      ));
+      targetSteerInput = Math.sign(delta) * inverseProgressiveSteer(Math.abs(delta));
+
+      if (Math.abs(dx) <= 0.04 && Math.abs(car.speed) < 0.04) {
+        autoPark.phase = 7;
+      }
+    } else if (autoPark.phase === 7) {
+      // Final wheel center & complete!
+      targetSpeed      = 0;
+      targetSteerInput = 0;
+      if (Math.abs(car.steerInput) < 0.015 && Math.abs(car.speed) < 0.03) {
+        autoPark.done            = true;
+        autoPark.stepLabel       = 'Parallel park complete!';
+        autoPark.doneBannerTimer = 4.5;
+        stopAutoPark(true);
+      }
+    }
+  } else if (autoPark.mode === 'vertical') {
+    if (autoPark.phase === 0) {
+      // Step 1: Drive past target bay in approach lane to exact 90° pivot X
+      autoPark.stepIndex = 1;
+      autoPark.stepLabel = 'Drive past target bay to 90° turn-in point';
+      const remX = autoPark.stopX - car.x;
+      targetSpeed = approachSpeed(remX, 3.4, 2.0);
+      targetSteerInput = purePursuitLaneSteer(SPAWN_X, -1.5, SPAWN_Y, VERT_APPROACH_Y);
+
+      if (remX <= 0.04 && Math.abs(car.speed) < 0.04) {
+        // Match exact radius to actual car.x so 90° reverse lands on bay centerline x = 0
+        const rMin = WB / Math.tan(MAX_STEER);
+        const rUse = Math.max(rMin, Math.min(5.0, car.x - VERT_GOAL_X));
+        const dUse = Math.atan(WB / rUse);
+        autoPark.vertR     = rUse;
+        autoPark.vertInput = inverseProgressiveSteer(dUse);
+        autoPark.phase     = 1;
+      }
+    } else if (autoPark.phase === 1) {
+      // Step 2a: Dry-steer RIGHT lock while holding brake
+      autoPark.stepIndex = 2;
+      autoPark.stepLabel = 'Turn right lock to swing rear into bay';
+      targetSpeed      = 0;
+      targetSteerInput = autoPark.vertInput;
+      if (Math.abs(car.steerInput - targetSteerInput) < 0.012 && Math.abs(car.speed) < 0.03) {
+        autoPark.phase = 2;
+      }
+    } else if (autoPark.phase === 2) {
+      // Step 2b: Reverse 90° arc until nose points north (heading = -PI/2)
+      autoPark.stepIndex = 2;
+      autoPark.stepLabel = 'Reverse 90° arc until aligned with bay';
+      targetSteerInput = autoPark.vertInput;
+      const remAngle   = car.heading - (-Math.PI / 2);
+      const remDist    = Math.max(0, remAngle) * autoPark.vertR;
+      targetSpeed      = -approachSpeed(remDist, 2.0, 1.8);
+
+      if (remAngle <= 0.006 && Math.abs(car.speed) < 0.04) {
+        autoPark.phase = 3;
+      }
+    } else if (autoPark.phase === 3) {
+      // Step 3a: Straighten wheels to 0°
+      autoPark.stepIndex = 3;
+      autoPark.stepLabel = 'Straighten wheels & reverse straight into bay';
+      targetSpeed      = 0;
+      targetSteerInput = 0;
+      if (Math.abs(car.steerInput) < 0.012 && Math.abs(car.speed) < 0.03) {
+        autoPark.phase = 4;
+      }
+    } else if (autoPark.phase === 4) {
+      // Step 3b: Reverse straight back to VERT_GOAL_Y with gentle centerline trim
+      autoPark.stepIndex = 3;
+      autoPark.stepLabel = 'Straighten wheels & reverse straight into bay';
+      const remY  = VERT_GOAL_Y - car.y;
+      targetSpeed = -approachSpeed(remY, 1.7, 1.8);
+
+      // While backing south (heading ~ -PI/2): positive steer swings rear left (-x)
+      // and rotates heading clockwise (-PI/2 -> more negative is CCW, wait: dTheta = ds/R < 0 for R>0)
+      const hErr  = normalizeAngle(car.heading - (-Math.PI / 2));
+      const xErr  = car.x - VERT_GOAL_X;
+      const delta = Math.max(-0.22, Math.min(0.22,
+        hErr * 1.4 - xErr * 0.45
+      ));
+      targetSteerInput = Math.sign(delta) * inverseProgressiveSteer(Math.abs(delta));
+
+      if (remY <= 0.03 && Math.abs(car.speed) < 0.04) {
+        autoPark.phase = 5;
+      }
+    } else if (autoPark.phase === 5) {
+      targetSpeed      = 0;
+      targetSteerInput = 0;
+      if (Math.abs(car.steerInput) < 0.015 && Math.abs(car.speed) < 0.03) {
+        autoPark.done            = true;
+        autoPark.stepLabel       = 'Vertical bay park complete!';
+        autoPark.doneBannerTimer = 4.5;
+        stopAutoPark(true);
+      }
+    }
+  }
+
+  return { targetSteerInput, targetSpeed };
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  PHYSICS: SPEED-SENSITIVE PROGRESSIVE STEERING + EXACT ARC KINEMATICS
+// ═══════════════════════════════════════════════════════════════════
+function updatePhysics(dt) {
+  if (autoPark.doneBannerTimer > 0) {
+    autoPark.doneBannerTimer = Math.max(0, autoPark.doneBannerTimer - dt);
+    if (autoPark.doneBannerTimer === 0 && !autoPark.active) {
+      autoPark.done = false;
+      autoPark.stepLabel = '';
+    }
+  }
+
+  const absV = Math.abs(car.speed);
+
+  // ── 1. Speed-sensitive progressive steering ──────────────────────
+  const speedScale = Math.max(
+    MIN_SPEED_SCALE,
+    1 / (1 + (absV / STEER_SPEED_REF) * (absV / STEER_SPEED_REF))
+  );
+  car.steerSpeedScale = speedScale;
+  const steerRate = BASE_STEER_RATE * speedScale;
+
+  const autoCmd = autoPark.active ? computeAutoControl() : null;
+
+  if (autoCmd) {
+    // Auto-park turns the steering wheel at the exact real steering rate
+    const diff = autoCmd.targetSteerInput - car.steerInput;
+    const step = steerRate * dt;
+    if (Math.abs(diff) <= step) car.steerInput = autoCmd.targetSteerInput;
+    else car.steerInput += Math.sign(diff) * step;
+  } else {
+    const steerDir = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+    if (steerDir !== 0) {
+      car.steerInput = Math.max(-1, Math.min(1, car.steerInput + steerDir * steerRate * dt));
+    } else if (keys.center) {
+      // Active quick-center helper ('C')
+      const step = 2.6 * dt;
+      if (Math.abs(car.steerInput) <= step) car.steerInput = 0;
+      else car.steerInput -= Math.sign(car.steerInput) * step;
+    } else if (car.speed > 0.15) {
+      // Realistic caster self-centering when rolling forward (proportional to speed).
+      // Stationary and reverse intentionally hold steering angle (authentic caster
+      // geometry and much cleaner reverse parking control).
+      const returnStep = CASTER_RETURN_GAIN * Math.min(car.speed, 8.0) * dt;
+      if (Math.abs(car.steerInput) <= returnStep) car.steerInput = 0;
+      else car.steerInput -= Math.sign(car.steerInput) * returnStep;
+    }
+  }
+
+  // Enforce lateral tire-grip ceiling at higher speeds (prevents unreal high-speed spins)
+  const gripMaxDelta = absV > 0.5
+    ? Math.min(MAX_STEER, Math.atan((MAX_LAT_ACCEL * WB) / (absV * absV)))
+    : MAX_STEER;
+  const maxInputForGrip = gripMaxDelta < MAX_STEER - 1e-4
+    ? inverseProgressiveSteer(gripMaxDelta)
+    : 1.0;
+
+  if (Math.abs(car.steerInput) > maxInputForGrip) {
+    const pull = 3.5 * dt;
+    const target = Math.sign(car.steerInput) * maxInputForGrip;
+    if (Math.abs(car.steerInput - target) <= pull) car.steerInput = target;
+    else car.steerInput += Math.sign(target - car.steerInput) * pull;
+  }
+
+  car.steer = progressiveSteer(car.steerInput);
+  car.steerRatio = instantaneousSteeringRatio(car.steerInput);
+
+  const ack = ackermannAngles(car.steer);
+  car.leftWheel  = ack.left;
+  car.rightWheel = ack.right;
+
+  // ── 2. Longitudinal dynamics (Throttle / Brake / Reverse / Coast) ─
+  car.braking = false;
+
+  if (car.shiftHold > 0) {
+    car.shiftHold = Math.max(0, car.shiftHold - dt);
+  }
+
+  if (autoCmd) {
+    const targetV = autoCmd.targetSpeed;
+    const dv = targetV - car.speed;
+    const slowing = Math.abs(targetV) < Math.abs(car.speed) - 0.05 ||
+                    (targetV === 0 && Math.abs(car.speed) < 0.05);
+    if (targetV === 0) {
+      car.braking = true;
+      const step = BRAKE_DECEL * dt;
+      if (Math.abs(car.speed) <= step) car.speed = 0;
+      else car.speed -= Math.sign(car.speed) * step;
+    } else if (Math.sign(dv) !== 0) {
+      const isBraking = (car.speed * targetV < -0.01) || (Math.abs(targetV) < Math.abs(car.speed) - 0.15);
+      car.braking = isBraking;
+      const maxRate = isBraking ? BRAKE_DECEL : (targetV > 0 ? FWD_ACCEL : REV_ACCEL);
+      const step = maxRate * dt;
+      if (Math.abs(dv) <= step) car.speed = targetV;
+      else car.speed += Math.sign(dv) * step;
+    }
+    if (car.speed < -0.02 || targetV < -0.02) car.reversing = true;
+    else if (car.speed > 0.02 || targetV > 0.02) car.reversing = false;
+    else if (slowing && autoPark.phase >= 1 && autoPark.phase <= 4) car.reversing = true;
+  } else {
+    const brakeSpeed = (decel) => {
+      const dv = decel * dt;
+      if (Math.abs(car.speed) <= dv) {
+        car.speed = 0;
+        car.shiftHold = SHIFT_HOLD_TIME;
+      } else {
+        car.speed -= Math.sign(car.speed) * dv;
+      }
+    };
+
+    if (keys.brake) {
+      car.braking = true;
+      const dv = BRAKE_DECEL * dt;
+      if (Math.abs(car.speed) <= dv) car.speed = 0;
+      else car.speed -= Math.sign(car.speed) * dv;
+    } else if (keys.up && !keys.down) {
+      if (car.speed < -0.05) {
+        // Pressing Up while reversing engages brakes first
+        car.braking = true;
+        brakeSpeed(BRAKE_DECEL);
+      } else if (car.shiftHold <= 0) {
+        car.speed = Math.min(MAX_FWD_SPEED, car.speed + FWD_ACCEL * dt);
+      }
+    } else if (keys.down && !keys.up) {
+      if (car.speed > 0.05) {
+        // Pressing Down while moving forward engages brakes first
+        car.braking = true;
+        brakeSpeed(BRAKE_DECEL);
+      } else if (car.shiftHold <= 0) {
+        car.speed = Math.max(-MAX_REV_SPEED, car.speed - REV_ACCEL * dt);
+      }
+    } else {
+      // Coasting: rolling resistance + aerodynamic drag
+      if (Math.abs(car.speed) > 0) {
+        const drag = (ROLLING_DECEL + AERO_DRAG * car.speed * car.speed) * dt;
+        if (Math.abs(car.speed) <= drag) car.speed = 0;
+        else car.speed -= Math.sign(car.speed) * drag;
+      }
+    }
+
+    // Track reverse state for backup lights & gear readout
+    if (car.speed < -0.03) car.reversing = true;
+    else if (car.speed > 0.03) car.reversing = false;
+    else if (keys.down && !keys.up && car.shiftHold <= 0) car.reversing = true;
+    else if (keys.up && !keys.down && car.shiftHold <= 0) car.reversing = false;
+  }
+
+  // ── 3. Exact circular-arc Ackermann/bicycle integration ──────────
   prevCar = { ...car };
 
-  if (Math.abs(car.steer) < 0.001) {
-    // Straight-line: no rotation
-    car.x += car.speed * Math.cos(car.heading);
-    car.y += car.speed * Math.sin(car.heading);
-  } else {
-    // Turning radius from rear axle: r = L / tan(δ)
-    const r     = WB / Math.tan(car.steer);
-    const omega = car.speed / r;  // angular velocity ω = v / r
-    car.heading += omega;
-    car.x += car.speed * Math.cos(car.heading);
-    car.y += car.speed * Math.sin(car.heading);
+  const ds = car.speed * dt;
+  if (Math.abs(ds) > 1e-7) {
+    if (Math.abs(car.steer) < 1e-5) {
+      car.x += ds * Math.cos(car.heading);
+      car.y += ds * Math.sin(car.heading);
+    } else {
+      const R      = WB / Math.tan(car.steer);
+      const dTheta = ds / R;
+      const nextH  = car.heading + dTheta;
+      car.x += R * (Math.sin(nextH) - Math.sin(car.heading));
+      car.y -= R * (Math.cos(nextH) - Math.cos(car.heading));
+      car.heading = nextH;
+    }
+  }
+
+  if (collisionFlash > 0) {
+    collisionFlash = Math.max(0, collisionFlash - dt * 2.8);
   }
 }
 
 // ═══════════════════════════════════════════════════════════════════
-//  OBB HELPERS — Separating Axis Theorem
+//  OBB COLLISION — Separating Axis Theorem (in meters)
 // ═══════════════════════════════════════════════════════════════════
-// Returns 4 world-space corners of an oriented rect { x,y,w,h,angle }.
 function rectCorners(rect) {
   const hw = rect.w / 2, hh = rect.h / 2;
   const c  = Math.cos(rect.angle), s = Math.sin(rect.angle);
-  return [[-hw,-hh],[hw,-hh],[hw,hh],[-hw,hh]].map(([lx,ly]) => [
-    rect.x + lx*c - ly*s,
-    rect.y + lx*s + ly*c,
+  return [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(([lx, ly]) => [
+    rect.x + lx * c - ly * s,
+    rect.y + lx * s + ly * c,
   ]);
 }
 
 function projectOntoAxis(corners, ax, ay) {
   let mn = Infinity, mx = -Infinity;
-  for (const [cx,cy] of corners) {
-    const d = cx*ax + cy*ay;
+  for (const [cx, cy] of corners) {
+    const d = cx * ax + cy * ay;
     if (d < mn) mn = d;
     if (d > mx) mx = d;
   }
@@ -306,61 +984,77 @@ function obbOverlap(a, b) {
     [ Math.cos(b.angle),  Math.sin(b.angle)],
     [-Math.sin(b.angle),  Math.cos(b.angle)],
   ];
-  for (const [ax,ay] of axes) {
-    const [mnA,mxA] = projectOntoAxis(cA, ax, ay);
-    const [mnB,mxB] = projectOntoAxis(cB, ax, ay);
+  for (const [ax, ay] of axes) {
+    const [mnA, mxA] = projectOntoAxis(cA, ax, ay);
+    const [mnB, mxB] = projectOntoAxis(cB, ax, ay);
     if (mxA < mnB || mxB < mnA) return false;
   }
   return true;
 }
 
-// Oriented rect for the player car (body centre = rear axle + half length ahead).
-function playerRect() {
-  const half = CAR_L / 2;
+// Oriented rect for the player car using exact rear-axle-to-center offset.
+function playerRectAt(x, y, heading) {
   return {
-    x:     car.x + Math.cos(car.heading) * half,
-    y:     car.y + Math.sin(car.heading) * half,
+    x:     x + Math.cos(heading) * REAR_AXLE_TO_CENTER,
+    y:     y + Math.sin(heading) * REAR_AXLE_TO_CENTER,
     w:     CAR_W,
     h:     CAR_L,
-    angle: car.heading + Math.PI / 2,
+    angle: heading + Math.PI / 2,
   };
 }
 
-function checkCollisions() {
-  const pr = playerRect();
-  const statics = [
-    ...obstacles.map(o => ({ x:o.x, y:o.y, w:o.w, h:o.h, angle:o.angle })),
-    ...walls.map(w    => ({ x:w.x, y:w.y, w:w.w, h:w.h, angle:0 })),
-  ];
-  for (const s of statics) {
-    if (obbOverlap(pr, s)) {
-      car.x       = prevCar.x;
-      car.y       = prevCar.y;
-      car.heading = prevCar.heading;
-      car.speed   = 0;
-      return;
-    }
+function collidesAt(x, y, heading) {
+  const pr = playerRectAt(x, y, heading);
+  for (const o of obstacles) {
+    if (obbOverlap(pr, o)) return true;
   }
+  for (const w of walls) {
+    if (obbOverlap(pr, { x: w.x, y: w.y, w: w.w, h: w.h, angle: 0 })) return true;
+  }
+  return false;
+}
+
+function checkCollisions() {
+  if (!collidesAt(car.x, car.y, car.heading)) return;
+
+  // Binary search along step (prevCar -> car) so bumper stops flush on contact
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 6; i++) {
+    const mid = (lo + hi) * 0.5;
+    const mx  = prevCar.x + (car.x - prevCar.x) * mid;
+    const my  = prevCar.y + (car.y - prevCar.y) * mid;
+    const mh  = prevCar.heading + (car.heading - prevCar.heading) * mid;
+    if (collidesAt(mx, my, mh)) hi = mid; else lo = mid;
+  }
+
+  car.x       = prevCar.x + (car.x - prevCar.x) * lo;
+  car.y       = prevCar.y + (car.y - prevCar.y) * lo;
+  car.heading = prevCar.heading + (car.heading - prevCar.heading) * lo;
+  car.speed   = 0;
+  collisionFlash = 1.0;
 }
 
 // ═══════════════════════════════════════════════════════════════════
 //  PARKING PERCENTAGE — Sutherland-Hodgman polygon clip
 // ═══════════════════════════════════════════════════════════════════
-// Clips the player car polygon against each edge of the (axis-aligned)
-// target zone, then computes the clipped area / car area → 0..100 %.
-
 function clipPolygonByHalfPlane(poly, ax, ay, c) {
-  // Keep points where ax*x + ay*y <= c  (inside the half-plane)
   const out = [];
   for (let i = 0; i < poly.length; i++) {
     const curr = poly[i], next = poly[(i + 1) % poly.length];
-    const dCurr = ax*curr[0] + ay*curr[1] - c;
-    const dNext = ax*next[0] + ay*next[1] - c;
-    if (dCurr <= 0) out.push(curr);
-    if ((dCurr < 0) !== (dNext < 0)) {
-      // Intersection point
-      const t = dCurr / (dCurr - dNext);
-      out.push([curr[0] + t*(next[0]-curr[0]), curr[1] + t*(next[1]-curr[1])]);
+    const dCurr = ax * curr[0] + ay * curr[1] - c;
+    const dNext = ax * next[0] + ay * next[1] - c;
+    const inCurr = dCurr <= 0;
+    const inNext = dNext <= 0;
+    if (inCurr) out.push(curr);
+    if (inCurr !== inNext) {
+      const denom = dCurr - dNext;
+      if (Math.abs(denom) > 1e-12) {
+        const t = dCurr / denom;
+        out.push([
+          curr[0] + t * (next[0] - curr[0]),
+          curr[1] + t * (next[1] - curr[1]),
+        ]);
+      }
     }
   }
   return out;
@@ -369,20 +1063,14 @@ function clipPolygonByHalfPlane(poly, ax, ay, c) {
 function polygonArea(poly) {
   let area = 0;
   for (let i = 0; i < poly.length; i++) {
-    const [x1,y1] = poly[i], [x2,y2] = poly[(i+1) % poly.length];
-    area += x1*y2 - x2*y1;
+    const [x1, y1] = poly[i], [x2, y2] = poly[(i + 1) % poly.length];
+    area += x1 * y2 - x2 * y1;
   }
   return Math.abs(area) / 2;
 }
 
 function parkingPercent(target) {
-  let poly = rectCorners(playerRect());
-
-  // Clip against each of the 4 AABB edges of the target zone:
-  //   left:   x >= t.x      →  -x <= -t.x
-  //   right:  x <= t.x+t.w
-  //   top:    y >= t.y      →  -y <= -t.y
-  //   bottom: y <= t.y+t.h
+  let poly = rectCorners(playerRectAt(car.x, car.y, car.heading));
   poly = clipPolygonByHalfPlane(poly, -1,  0, -target.x);
   if (!poly.length) return 0;
   poly = clipPolygonByHalfPlane(poly,  1,  0,  target.x + target.w);
@@ -392,8 +1080,8 @@ function parkingPercent(target) {
   poly = clipPolygonByHalfPlane(poly,  0,  1,  target.y + target.h);
   if (!poly.length) return 0;
 
-  const overlap  = polygonArea(poly);
-  const carArea  = CAR_W * CAR_L;
+  const overlap = polygonArea(poly);
+  const carArea = CAR_W * CAR_L;
   return Math.min(100, Math.round((overlap / carArea) * 100));
 }
 
@@ -401,118 +1089,685 @@ function parkingPercent(target) {
 //  RENDERING
 // ═══════════════════════════════════════════════════════════════════
 function drawScene() {
-  const W = canvas.width, H = canvas.height;
+  // HiDPI screen-space base transform
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
   // Background grass
-  ctx.fillStyle = '#2d5a1b';
-  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#2a5320';
+  ctx.fillRect(0, 0, cssW, cssH);
 
-  // ── Parking lot tarmac (bottom area) ──
-  ctx.fillStyle = '#444';
-  ctx.fillRect(0, bayAreaTop, W, bayAreaH + 10);
+  // ── WORLD SPACE (meters, origin at canvas center) ────────────────
+  ctx.save();
+  ctx.translate(cssW / 2, cssH / 2);
+  ctx.scale(PPM, PPM);
 
-  // Bay dividing lines
-  const bayW      = Math.round(CAR_W * 1.6);
-  const bayH      = Math.round(CAR_L * 1.35);
-  const clusterW  = bayW * 3;
-  const bayStartX = (W - clusterW) / 2;
-  ctx.strokeStyle = '#777';
-  ctx.lineWidth   = 1.5;
-  for (let i = 0; i <= 3; i++) {
-    const bx = bayStartX + i * bayW;
+  const minX = -worldHalfW - 1;
+  const spanW = worldHalfW * 2 + 2;
+
+  // 1. Sidewalk (north of the parallel parking curb)
+  ctx.fillStyle = '#8b9099';
+  ctx.fillRect(minX, SIDEWALK_TOP, spanW, PAR_TOP - CURB_H - SIDEWALK_TOP);
+  // Subtle sidewalk expansion joints
+  ctx.strokeStyle = 'rgba(0,0,0,0.14)';
+  ctx.lineWidth = 0.04;
+  for (let sx = Math.floor(minX); sx <= Math.ceil(worldHalfW + 1); sx += 2.0) {
     ctx.beginPath();
-    ctx.moveTo(bx, roadBottom);
-    ctx.lineTo(bx, roadBottom + bayH);
+    ctx.moveTo(sx, SIDEWALK_TOP);
+    ctx.lineTo(sx, PAR_TOP - CURB_H);
     ctx.stroke();
   }
 
-  // ── Pavement above road (parallel area) ──
-  const pavH = Math.round(CAR_W * 1.8);
-  ctx.fillStyle = '#555';
-  ctx.fillRect(0, roadTop - pavH, W, pavH);
-
-  // Kerb stripe
-  const kerbH = 8;
-  ctx.fillStyle = '#888';
-  ctx.fillRect(0, roadTop - kerbH, W, kerbH);
-  ctx.fillStyle = '#ddd';
-  for (let kx = 0; kx < W; kx += 28) {
-    ctx.fillRect(kx, roadTop - kerbH, 14, kerbH);
+  // 2. Curb along the OUTER (sidewalk) edge of the parallel parking strip
+  ctx.fillStyle = '#6c727a';
+  ctx.fillRect(minX, PAR_TOP - CURB_H, spanW, CURB_H);
+  ctx.fillStyle = '#cfd4dc';
+  for (let kx = Math.floor(minX); kx < worldHalfW + 1; kx += 1.2) {
+    ctx.fillRect(kx, PAR_TOP - CURB_H, 0.6, CURB_H * 0.72);
   }
 
-  // ── Road surface ──
-  ctx.fillStyle = '#606060';
-  ctx.fillRect(0, roadTop, W, roadBottom - roadTop);
+  // 3. Parallel parking strip asphalt (flush with the road, no curb between them)
+  ctx.fillStyle = '#4e5259';
+  ctx.fillRect(minX, PAR_TOP, spanW, PAR_BAY_DEPTH);
 
-  // Road edge lines
-  ctx.strokeStyle = '#fff';
-  ctx.lineWidth   = 3;
+  // 4. Two-lane driving road
+  ctx.fillStyle = '#5a5f66';
+  ctx.fillRect(minX, ROAD_TOP, spanW, ROAD_H);
+
+  // 5. Perpendicular parking lot tarmac (south of road)
+  ctx.fillStyle = '#484c52';
+  ctx.fillRect(minX, ROAD_BOTTOM, spanW, VERT_BAY_H + CURB_H);
+
+  // Bottom wheel-stop curb
+  ctx.fillStyle = '#6c727a';
+  ctx.fillRect(minX, VERT_BOTTOM, spanW, CURB_H);
+  ctx.fillStyle = '#cfd4dc';
+  for (let kx = Math.floor(minX); kx < worldHalfW + 1; kx += 1.2) {
+    ctx.fillRect(kx, VERT_BOTTOM + CURB_H * 0.28, 0.6, CURB_H * 0.72);
+  }
+
+  // ── Road & Bay Markings ──────────────────────────────────────────
+  // Dashed white line separating parallel parking strip from top traffic lane
+  ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+  ctx.lineWidth   = 0.10;
+  ctx.setLineDash([0.9, 0.6]);
   ctx.beginPath();
-  ctx.moveTo(0, roadTop);    ctx.lineTo(W, roadTop);
-  ctx.moveTo(0, roadBottom); ctx.lineTo(W, roadBottom);
+  ctx.moveTo(minX, ROAD_TOP);
+  ctx.lineTo(worldHalfW + 1, ROAD_TOP);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Parallel bay T-ticks marking the gap ends
+  ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+  ctx.lineWidth   = 0.10;
+  for (const gx of [-PAR_BAY_LEN / 2, PAR_BAY_LEN / 2]) {
+    ctx.beginPath();
+    ctx.moveTo(gx, PAR_TOP);
+    ctx.lineTo(gx, ROAD_TOP);
+    ctx.stroke();
+  }
+
+  // Center lane divider (yellow dashes)
+  const roadMidY = ROAD_TOP + LANE_H;
+  ctx.fillStyle = '#f7d358';
+  for (let sx = Math.floor(minX / 3) * 3; sx < worldHalfW + 1; sx += 3.2) {
+    ctx.fillRect(sx, roadMidY - 0.06, 1.6, 0.12);
+  }
+
+  // South road edge line (solid outside the perpendicular bay opening)
+  const clusterW  = VERT_BAY_W * VERT_BAY_COUNT;
+  const bayStartX = -clusterW / 2;
+  const bayEndX   =  clusterW / 2;
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth   = 0.12;
+  ctx.beginPath();
+  ctx.moveTo(minX, ROAD_BOTTOM);
+  ctx.lineTo(bayStartX, ROAD_BOTTOM);
+  ctx.moveTo(bayEndX, ROAD_BOTTOM);
+  ctx.lineTo(worldHalfW + 1, ROAD_BOTTOM);
   ctx.stroke();
 
-  // Lane centre dashes
-  ctx.fillStyle = '#ffff88';
-  for (const s of roadStripes) ctx.fillRect(s.x, s.y, s.w, s.h);
+  // Perpendicular bay dividing lines & concrete wheel stops
+  ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+  ctx.lineWidth   = 0.10;
+  for (let i = 0; i <= VERT_BAY_COUNT; i++) {
+    const bx = bayStartX + i * VERT_BAY_W;
+    ctx.beginPath();
+    ctx.moveTo(bx, ROAD_BOTTOM);
+    ctx.lineTo(bx, VERT_BOTTOM);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#b9c0ca';
+  for (let i = 0; i < VERT_BAY_COUNT; i++) {
+    const cx = bayStartX + (i + 0.5) * VERT_BAY_W;
+    ctx.fillRect(cx - 0.85, VERT_BOTTOM - 0.32, 1.70, 0.16);
+  }
 
-  // ── Target zones + collect percentages for the side panel ──
+  // ── Target Zones ─────────────────────────────────────────────────
   const percents = [];
   for (const t of targets) {
     const pct = parkingPercent(t);
     percents.push({ pct, label: t.label });
 
-    const green = Math.round((pct / 100) * 230);
-    const zoneColor = `rgb(${230 - green}, ${green}, 80)`;
+    const green = Math.round((pct / 100) * 225);
+    const zoneColor = `rgb(${230 - green}, ${Math.min(235, 35 + green)}, 80)`;
 
     ctx.save();
-    ctx.globalAlpha = 0.30;
+    ctx.globalAlpha = 0.24;
     ctx.fillStyle   = zoneColor;
     ctx.fillRect(t.x, t.y, t.w, t.h);
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = 0.95;
     ctx.strokeStyle = zoneColor;
-    ctx.lineWidth   = 2;
-    ctx.setLineDash([6, 4]);
+    ctx.lineWidth   = 0.08;
+    ctx.setLineDash([0.32, 0.22]);
     ctx.strokeRect(t.x, t.y, t.w, t.h);
     ctx.setLineDash([]);
     ctx.restore();
   }
 
-  // ── Right-side HUD panel (always clear of obstacles) ──
-  drawParkingPanel(percents);
+  // ── Ackermann Geometry & Swept-Path Guides (optional toggle) ─────
+  if (showGuides) {
+    drawAckermannGuides();
+  }
 
-  // ── Walls ──
-  ctx.fillStyle = '#2a2a2a';
-  for (const w of walls) ctx.fillRect(w.x - w.w/2, w.y - 5, w.w, 10);
+  // ── Static Parked Cars (Obstacles) ───────────────────────────────
+  for (const o of obstacles) {
+    drawCar(o.x, o.y, o.w, o.h, o.angle, o.color, false);
+  }
 
-  // ── Player car ──
-  const bodyCX    = car.x + Math.cos(car.heading) * CAR_L / 2;
-  const bodyCY    = car.y + Math.sin(car.heading) * CAR_L / 2;
+  // ── Player Car ───────────────────────────────────────────────────
+  const bodyCX    = car.x + Math.cos(car.heading) * REAR_AXLE_TO_CENTER;
+  const bodyCY    = car.y + Math.sin(car.heading) * REAR_AXLE_TO_CENTER;
   const bodyAngle = car.heading + Math.PI / 2;
   drawCar(bodyCX, bodyCY, CAR_W, CAR_L, bodyAngle, '#f1c40f', true);
 
-  // ── Steering indicator ──
-  drawSteeringIndicator();
+  // Subtle scale bar in world space (top-left of road)
+  drawScaleBar();
+
+  ctx.restore();
+
+  // ── SCREEN-SPACE HUD (Always drawn LAST on top of world objects) ─
+  drawAutoBanner();
+  drawSteeringTelemetry();
+  drawParkingPanel(percents);
 }
 
-// ─── Fixed right-side panel showing one badge per parking zone ───────
-// Drawn last so it's always on top and never overlaps any game objects.
-function drawParkingPanel(percents) {
-  const r       = Math.max(22, Math.round(CAR_W * 0.75));
-  const padX    = 14;
-  const padY    = 14;
-  const itemH   = r * 2 + 36;   // circle + label + gap
-  const panelW  = r * 2 + padX * 2;
-  const panelH  = itemH * percents.length + padY * 2 - 10;
-  const px      = canvas.width - panelW - 10;
-  const py      = (canvas.height - panelH) / 2;
+// ─── Top-center Auto-Park step banner ────────────────────────────────
+function drawAutoBanner() {
+  if (!autoPark.active && !autoPark.done) return;
 
-  // Panel background
+  const isDone = autoPark.done && !autoPark.active;
+  const tag    = isDone
+    ? 'AUTO PARK'
+    : `AUTO ${autoPark.mode.toUpperCase()} · STEP ${autoPark.stepIndex}/${autoPark.stepTotal}`;
+  const detail = autoPark.stepLabel;
+
   ctx.save();
-  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.font = 'bold 11px sans-serif';
+  const tagW = ctx.measureText(tag).width;
+  ctx.font = '600 12.5px sans-serif';
+  const detW = ctx.measureText(detail).width;
+
+  const pillW = Math.min(cssW - 28, Math.max(tagW + detW + 52, 240));
+  const pillH = isDone ? 34 : 46;
+  const px    = (cssW - pillW) / 2;
+  const py    = 12;
+
+  ctx.fillStyle   = 'rgba(15, 23, 42, 0.86)';
+  ctx.strokeStyle = isDone ? 'rgba(52, 211, 153, 0.75)' : 'rgba(83, 216, 251, 0.55)';
+  ctx.lineWidth   = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(px, py, pillW, pillH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  const cy = py + (isDone ? 17 : 15);
+  ctx.fillStyle    = isDone ? '#34d399' : '#53d8fb';
+  ctx.font         = 'bold 11px sans-serif';
+  ctx.textAlign    = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(tag, px + 14, cy);
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font      = '600 12.5px sans-serif';
+  ctx.fillText(detail, px + 14 + tagW + 12, cy);
+
+  if (!isDone) {
+    ctx.fillStyle = '#94a3b8';
+    ctx.font      = '10.5px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('Press any driving key to take manual control', cssW / 2, py + 34);
+  }
+
+  ctx.restore();
+}
+
+// ─── Ackermann ICR lines & swept turning arcs (world space, meters) ─
+function drawAckermannGuides() {
+  const cosH = Math.cos(car.heading), sinH = Math.sin(car.heading);
+  // Car's right-hand unit vector (clockwise 90 deg from forward)
+  const rightX = -sinH, rightY = cosH;
+
+  // Front axle midpoint
+  const frontX = car.x + cosH * WB;
+  const frontY = car.y + sinH * WB;
+  const halfT  = TRACK_W / 2;
+  const flX = frontX - rightX * halfT, flY = frontY - rightY * halfT;
+  const frX = frontX + rightX * halfT, frY = frontY + rightY * halfT;
+
+  if (Math.abs(car.steer) < 1e-3) {
+    // Straight projection guides
+    const dir = car.reversing ? -1 : 1;
+    const dist = 4.5;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(83, 216, 251, 0.45)';
+    ctx.lineWidth   = 0.06;
+    ctx.setLineDash([0.24, 0.20]);
+    for (const side of [-CAR_W / 2, CAR_W / 2]) {
+      const sx = car.x + rightX * side;
+      const sy = car.y + rightY * side;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(sx + cosH * dir * dist, sy + sinH * dir * dist);
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+
+  const R    = WB / Math.tan(car.steer); // signed: + right, - left
+  const icrX = car.x + rightX * R;
+  const icrY = car.y + rightY * R;
+
+  ctx.save();
+
+  // Wheel axle projection lines meeting at ICR (only draw if ICR is reasonably close)
+  if (Math.abs(R) < 40) {
+    ctx.strokeStyle = 'rgba(83, 216, 251, 0.50)';
+    ctx.lineWidth   = 0.05;
+    ctx.setLineDash([0.18, 0.16]);
+
+    // Rear axle -> ICR
+    ctx.beginPath();
+    ctx.moveTo(car.x - rightX * halfT, car.y - rightY * halfT);
+    ctx.lineTo(icrX, icrY);
+    ctx.stroke();
+
+    // Front-left wheel -> ICR (perpendicular to left Ackermann angle)
+    ctx.strokeStyle = 'rgba(241, 196, 15, 0.55)';
+    ctx.beginPath();
+    ctx.moveTo(flX, flY);
+    ctx.lineTo(icrX, icrY);
+    ctx.stroke();
+
+    // Front-right wheel -> ICR (perpendicular to right Ackermann angle)
+    ctx.beginPath();
+    ctx.moveTo(frX, frY);
+    ctx.lineTo(icrX, icrY);
+    ctx.stroke();
+
+    // ICR marker dot
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#53d8fb';
+    ctx.beginPath();
+    ctx.arc(icrX, icrY, 0.16, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Swept trajectory arcs for rear axle midpoint & outer bumper corner
+  const arcDist = 4.2;
+  const dir     = car.reversing ? -1 : 1;
+  const dTheta  = (dir * arcDist) / R;
+  const absR    = Math.abs(R);
+  const startA  = Math.atan2(car.y - icrY, car.x - icrX);
+  const ccw     = dTheta < 0;
+
+  ctx.setLineDash([0.22, 0.18]);
+  ctx.lineWidth   = 0.07;
+  ctx.strokeStyle = 'rgba(83, 216, 251, 0.65)';
+  ctx.beginPath();
+  ctx.arc(icrX, icrY, absR, startA, startA + dTheta, ccw);
+  ctx.stroke();
+
+  // Swept outer front corner & inner rear corner envelope
+  const outerSign = R > 0 ? -1 : 1;
+  const outerFX   = car.x + cosH * (WB + FRONT_OVERHANG) + rightX * (outerSign * CAR_W / 2);
+  const outerFY   = car.y + sinH * (WB + FRONT_OVERHANG) + rightY * (outerSign * CAR_W / 2);
+  const rOuter    = Math.hypot(outerFX - icrX, outerFY - icrY);
+  const aOuter    = Math.atan2(outerFY - icrY, outerFX - icrX);
+
+  const innerRX   = car.x - cosH * REAR_OVERHANG - rightX * (outerSign * CAR_W / 2);
+  const innerRY   = car.y - sinH * REAR_OVERHANG - rightY * (outerSign * CAR_W / 2);
+  const rInner    = Math.hypot(innerRX - icrX, innerRY - icrY);
+  const aInner    = Math.atan2(innerRY - icrY, innerRX - icrX);
+
+  ctx.strokeStyle = 'rgba(241, 196, 15, 0.45)';
+  ctx.lineWidth   = 0.05;
+  ctx.beginPath();
+  ctx.arc(icrX, icrY, rOuter, aOuter, aOuter + dTheta, ccw);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(icrX, icrY, rInner, aInner, aInner + dTheta, ccw);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawScaleBar() {
+  // 5-meter reference bar on the top-left sidewalk
+  const x0 = -worldHalfW + 0.8;
+  const y0 = SIDEWALK_TOP + 0.55;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+  ctx.fillStyle   = 'rgba(255,255,255,0.75)';
+  ctx.lineWidth   = 0.06;
+  ctx.beginPath();
+  ctx.moveTo(x0, y0 - 0.14); ctx.lineTo(x0, y0 + 0.14);
+  ctx.moveTo(x0, y0);        ctx.lineTo(x0 + 5, y0);
+  ctx.moveTo(x0 + 5, y0 - 0.14); ctx.lineTo(x0 + 5, y0 + 0.14);
+  ctx.stroke();
+
+  ctx.font = 'bold 0.42px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'bottom';
+  ctx.fillText('5 m', x0 + 2.5, y0 - 0.12);
+  ctx.restore();
+}
+
+// ─── Generic car renderer (all coordinates in meters) ────────────────
+// angle: body orientation (local -y = front bumper, local +y = rear bumper)
+function drawCar(cx, cy, w, h, angle, color, isPlayer) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(angle);
+
+  const hw     = w / 2;
+  const hh     = h / 2;
+  const halfT  = TRACK_W / 2;
+  const axleF  = AXLE_F_LOCAL_Y; // -1.355 m
+  const axleR  = AXLE_R_LOCAL_Y; // +1.395 m
+  const corner = 0.28;
+
+  const leftSteer  = isPlayer ? car.leftWheel  : 0;
+  const rightSteer = isPlayer ? car.rightWheel : 0;
+
+  // Drop shadow
+  ctx.save();
+  ctx.translate(0.10, 0.14);
+  ctx.fillStyle = 'rgba(0,0,0,0.34)';
+  ctx.beginPath();
+  ctx.roundRect(-hw, -hh, w, h, corner);
+  ctx.fill();
+  ctx.restore();
+
+  // Rear wheels (always straight, tucked under rear fenders)
+  drawWheel(-halfT, axleR, WHEEL_W, WHEEL_D, 0);
+  drawWheel( halfT, axleR, WHEEL_W, WHEEL_D, 0);
+
+  // Main body shell
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.roundRect(-hw, -hh, w, h, corner);
+  ctx.fill();
+  ctx.strokeStyle = (isPlayer && collisionFlash > 0.05)
+    ? `rgba(255, 65, 65, ${0.4 + 0.6 * collisionFlash})`
+    : darkenColor(color, 0.38);
+  ctx.lineWidth = (isPlayer && collisionFlash > 0.05) ? 0.11 : 0.06;
+  ctx.stroke();
+
+  // Side mirrors (realistic parking reference cues)
+  const mirrorY = axleF + 0.56;
+  ctx.fillStyle = darkenColor(color, 0.22);
+  ctx.beginPath();
+  ctx.roundRect(-hw - 0.14, mirrorY - 0.08, 0.16, 0.20, 0.04);
+  ctx.roundRect( hw - 0.02, mirrorY - 0.08, 0.16, 0.20, 0.04);
+  ctx.fill();
+
+  // Hood contour lines
+  ctx.strokeStyle = 'rgba(0,0,0,0.12)';
+  ctx.lineWidth   = 0.035;
+  ctx.beginPath();
+  ctx.moveTo(-hw * 0.62, -hh + 0.20); ctx.lineTo(-hw * 0.52, -hh + h * 0.29);
+  ctx.moveTo( hw * 0.62, -hh + 0.20); ctx.lineTo( hw * 0.52, -hh + h * 0.29);
+  ctx.stroke();
+
+  // Cabin roof & glasshouse (realistic sedan proportions: hood ~29%, cabin ~46%, trunk ~25%)
+  const glassTop   = -hh + h * 0.27;
+  const glassBot   =  hh - h * 0.20;
+  const glassInset = hw * 0.14;
+  const glassW     = w - glassInset * 2;
+  const glassH     = glassBot - glassTop;
+
+  // Windshield + rear window dark glass base
+  ctx.fillStyle = '#1e2c3a';
+  ctx.beginPath();
+  ctx.roundRect(-hw + glassInset, glassTop, glassW, glassH, 0.16);
+  ctx.fill();
+
+  // Front windshield highlight
+  ctx.fillStyle = 'rgba(165, 220, 255, 0.45)';
+  ctx.beginPath();
+  ctx.roundRect(-hw + glassInset + 0.05, glassTop + 0.05, glassW - 0.10, glassH * 0.26, 0.10);
+  ctx.fill();
+
+  // Rear window highlight
+  ctx.fillStyle = 'rgba(135, 195, 240, 0.35)';
+  ctx.beginPath();
+  ctx.roundRect(-hw + glassInset + 0.07, glassBot - glassH * 0.23, glassW - 0.14, glassH * 0.19, 0.08);
+  ctx.fill();
+
+  // Roof panel
+  const roofTop   = glassTop + glassH * 0.29;
+  const roofBot   = glassBot - glassH * 0.24;
+  const roofInset = hw * 0.24;
+  ctx.fillStyle = darkenColor(color, 0.06);
+  ctx.beginPath();
+  ctx.roundRect(-hw + roofInset, roofTop, w - roofInset * 2, roofBot - roofTop, 0.12);
+  ctx.fill();
+
+  // Front wheel-well cutouts so Ackermann front wheels remain clearly visible
+  // without looking pasted on top of the hood
+  const wellLen = WHEEL_D * 1.24;
+  const wellW   = WHEEL_W * 1.15;
+  ctx.fillStyle = '#14171c';
+  ctx.beginPath();
+  ctx.roundRect(-hw - 0.01, axleF - wellLen / 2, wellW, wellLen, 0.08);
+  ctx.roundRect( hw - wellW + 0.01, axleF - wellLen / 2, wellW, wellLen, 0.08);
+  ctx.fill();
+
+  // Front wheels rotated by distinct Ackermann angles (left != right while turning!)
+  drawWheel(-halfT, axleF, WHEEL_W, WHEEL_D, leftSteer);
+  drawWheel( halfT, axleF, WHEEL_W, WHEEL_D, rightSteer);
+
+  // Subtle rear-axle pivot dot on player car when Ackermann guides are ON
+  if (isPlayer && showGuides) {
+    ctx.fillStyle = '#53d8fb';
+    ctx.beginPath();
+    ctx.arc(0, axleR, 0.07, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Headlights (left & right clusters)
+  ctx.fillStyle = 'rgba(255, 250, 210, 0.95)';
+  ctx.beginPath();
+  ctx.roundRect(-hw + 0.10, -hh + 0.04, 0.42, 0.14, 0.05);
+  ctx.roundRect( hw - 0.52, -hh + 0.04, 0.42, 0.14, 0.05);
+  ctx.fill();
+
+  // Tail lights & dynamic brake / reverse lights
+  const brakeOn   = isPlayer && car.braking;
+  const reverseOn = isPlayer && car.reversing;
+
+  ctx.fillStyle = brakeOn ? '#ff2a2a' : '#b83227';
+  ctx.beginPath();
+  ctx.roundRect(-hw + 0.10, hh - 0.17, 0.44, 0.13, 0.04);
+  ctx.roundRect( hw - 0.54, hh - 0.17, 0.44, 0.13, 0.04);
+  ctx.fill();
+
+  if (brakeOn) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 45, 45, 0.35)';
+    ctx.beginPath();
+    ctx.arc(-hw + 0.32, hh - 0.05, 0.30, 0, Math.PI * 2);
+    ctx.arc( hw - 0.32, hh - 0.05, 0.30, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  if (reverseOn) {
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.roundRect(-hw + 0.58, hh - 0.16, 0.22, 0.11, 0.03);
+    ctx.roundRect( hw - 0.80, hh - 0.16, 0.22, 0.11, 0.03);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function drawWheel(lx, ly, tireW, tireD, steerAngle) {
+  ctx.save();
+  ctx.translate(lx, ly);
+  ctx.rotate(steerAngle);
+
+  // Tire rubber
+  ctx.fillStyle = '#15171a';
+  ctx.beginPath();
+  ctx.roundRect(-tireW / 2, -tireD / 2, tireW, tireD, 0.06);
+  ctx.fill();
+
+  // Crisp sidewall outline so angled tires read clearly against dark tarmac
+  ctx.strokeStyle = '#3c434d';
+  ctx.lineWidth   = 0.028;
+  ctx.stroke();
+
+  // Subtle tread bands
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  ctx.fillRect(-tireW * 0.34, -tireD * 0.36, tireW * 0.68, tireD * 0.14);
+  ctx.fillRect(-tireW * 0.34,  tireD * 0.04, tireW * 0.68, tireD * 0.14);
+
+  ctx.restore();
+}
+
+function darkenColor(hex, amt) {
+  if (hex[0] !== '#') return hex;
+  let r = parseInt(hex.slice(1, 3), 16);
+  let g = parseInt(hex.slice(3, 5), 16);
+  let b = parseInt(hex.slice(5, 7), 16);
+  r = Math.max(0, Math.min(255, Math.round(r - 255 * amt)));
+  g = Math.max(0, Math.min(255, Math.round(g - 255 * amt)));
+  b = Math.max(0, Math.min(255, Math.round(b - 255 * amt)));
+  return `rgb(${r},${g},${b})`;
+}
+
+// ─── Bottom-left Steering Wheel & Live Ackermann / Speed Telemetry ──
+function drawSteeringTelemetry() {
+  const panelW = 196;
+  const panelH = 122;
+  const px     = 12;
+  const py     = cssH - panelH - 12;
+
+  ctx.save();
+
+  // Frosted panel card
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+  ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.roundRect(px, py, panelW, panelH, 10);
   ctx.fill();
+  ctx.stroke();
+
+  // Mini steering wheel on left side of card
+  const wheelR = 26;
+  const wx     = px + 42;
+  const wy     = py + 44;
+  const wheelAngleRad = (car.steerInput * STEER_WHEEL_MAX_DEG) * Math.PI / 180;
+
+  // Outer multi-turn lock progress arc (-1..+1 around top)
+  ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+  ctx.lineWidth   = 3;
+  ctx.beginPath();
+  ctx.arc(wx, wy, wheelR + 6, Math.PI * 0.75, Math.PI * 2.25);
+  ctx.stroke();
+
+  if (Math.abs(car.steerInput) > 0.005) {
+    const sweep = car.steerInput * (Math.PI * 0.75);
+    ctx.strokeStyle = '#f1c40f';
+    ctx.lineWidth   = 3;
+    ctx.lineCap     = 'round';
+    ctx.beginPath();
+    ctx.arc(wx, wy, wheelR + 6, -Math.PI / 2, -Math.PI / 2 + sweep, sweep < 0);
+    ctx.stroke();
+    ctx.lineCap = 'butt';
+  }
+
+  // Rotated 3-spoke steering wheel
+  ctx.save();
+  ctx.translate(wx, wy);
+  ctx.rotate(wheelAngleRad);
+
+  // Wheel rim
+  ctx.strokeStyle = '#cfd8e3';
+  ctx.lineWidth   = 4.5;
+  ctx.beginPath();
+  ctx.arc(0, 0, wheelR, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // 3 spokes
+  ctx.strokeStyle = '#94a3b8';
+  ctx.lineWidth   = 3;
+  ctx.beginPath();
+  ctx.moveTo(-wheelR + 3, 2); ctx.lineTo(wheelR - 3, 2);
+  ctx.moveTo(0, 2);           ctx.lineTo(0, wheelR - 3);
+  ctx.stroke();
+
+  // Center hub
+  ctx.fillStyle = '#334155';
+  ctx.beginPath();
+  ctx.arc(0, 0, 6.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 12-o'clock top-center stripe (turns green when centered)
+  ctx.strokeStyle = Math.abs(car.steerInput) < 0.01 ? '#00e676' : '#f1c40f';
+  ctx.lineWidth   = 5;
+  ctx.beginPath();
+  ctx.arc(0, 0, wheelR, -Math.PI / 2 - 0.16, -Math.PI / 2 + 0.16);
+  ctx.stroke();
+
+  ctx.restore();
+
+  // Right-side telemetry stack
+  const tx = px + 84;
+  const kmh = Math.round(Math.abs(car.speed) * 3.6);
+  const gear = car.speed > 0.05 ? 'D' : (car.speed < -0.05 || car.reversing ? 'R' : 'N');
+  const gearColor = gear === 'R' ? '#f87171' : (gear === 'D' ? '#34d399' : '#94a3b8');
+
+  // Speed & gear line
+  ctx.fillStyle = gearColor;
+  ctx.font = 'bold 14px monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillText(gear, tx, py + 14);
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 15px monospace';
+  ctx.fillText(`${String(kmh).padStart(2, ' ')} km/h`, tx + 18, py + 13);
+
+  // Steering wheel angle readout
+  const swDeg = Math.round(car.steerInput * STEER_WHEEL_MAX_DEG);
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = '11px monospace';
+  ctx.fillText(`Wheel ${swDeg > 0 ? '+' : ''}${swDeg}°`, tx, py + 36);
+
+  // Variable ratio & speed-sensitivity readout
+  const ratioStr = car.steerRatio.toFixed(1);
+  const modeTag  = car.steerSpeedScale > 0.72 ? 'PARK' : (car.steerSpeedScale > 0.42 ? 'CITY' : 'HWY');
+  ctx.fillStyle = '#53d8fb';
+  ctx.font = '11px monospace';
+  ctx.fillText(`${ratioStr}:1 · ${modeTag}`, tx, py + 53);
+
+  // Bottom bar inside card: live Ackermann Left vs Right front wheel angles
+  const lDeg = (car.leftWheel  * 180 / Math.PI).toFixed(1);
+  const rDeg = (car.rightWheel * 180 / Math.PI).toFixed(1);
+  const fmt  = (v) => (parseFloat(v) > 0 ? `+${v}°` : `${v}°`);
+
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.18)';
+  ctx.lineWidth   = 1;
+  ctx.beginPath();
+  ctx.moveTo(px + 10, py + 82);
+  ctx.lineTo(px + panelW - 10, py + 82);
+  ctx.stroke();
+
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '10px sans-serif';
+  ctx.fillText('FRONT WHEELS (ACKERMANN)', px + 12, py + 88);
+
+  ctx.fillStyle = Math.abs(car.steer) < 0.005 ? '#00e676' : '#f1c40f';
+  ctx.font = 'bold 11.5px monospace';
+  ctx.fillText(`L ${fmt(lDeg)}   R ${fmt(rDeg)}`, px + 12, py + 102);
+
+  ctx.restore();
+}
+
+// ─── Fixed right-side panel showing one badge per parking zone ───────
+function drawParkingPanel(percents) {
+  const r      = 25;
+  const padX   = 14;
+  const padY   = 14;
+  const itemH  = r * 2 + 34;
+  const panelW = r * 2 + padX * 2;
+  const panelH = itemH * percents.length + padY * 2 - 10;
+  const px     = cssW - panelW - 12;
+  const py     = (cssH - panelH) / 2;
+
+  ctx.save();
+  ctx.fillStyle   = 'rgba(15, 23, 42, 0.78)';
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+  ctx.lineWidth   = 1;
+  ctx.beginPath();
+  ctx.roundRect(px, py, panelW, panelH, 10);
+  ctx.fill();
+  ctx.stroke();
 
   for (let i = 0; i < percents.length; i++) {
     const { pct, label } = percents[i];
@@ -520,11 +1775,13 @@ function drawParkingPanel(percents) {
     const cy = py + padY + r + i * itemH;
 
     // Track ring
-    ctx.strokeStyle = '#333';
+    ctx.strokeStyle = '#2d3748';
     ctx.lineWidth   = 5;
-    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
 
-    // Progress arc — red→green
+    // Progress arc (red -> green)
     const green = Math.round((pct / 100) * 200);
     ctx.strokeStyle = `rgb(${200 - green}, ${55 + green}, 80)`;
     ctx.lineWidth   = 5;
@@ -535,176 +1792,62 @@ function drawParkingPanel(percents) {
     ctx.lineCap = 'butt';
 
     // Percentage text
-    ctx.fillStyle    = '#fff';
-    ctx.font         = `bold ${Math.max(11, r - 6)}px sans-serif`;
+    ctx.fillStyle    = pct === 100 ? '#00e676' : '#fff';
+    ctx.font         = 'bold 13px monospace';
     ctx.textAlign    = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(`${pct}%`, cx, cy);
 
-    // Label below circle
-    ctx.fillStyle    = '#aaa';
-    ctx.font         = `${Math.max(9, r - 11)}px sans-serif`;
+    // Label below ring
+    ctx.fillStyle    = '#94a3b8';
+    ctx.font         = 'bold 10px sans-serif';
     ctx.textBaseline = 'top';
-    ctx.fillText(label, cx, cy + r + 5);
+    ctx.fillText(label, cx, cy + r + 6);
   }
 
-  ctx.textBaseline = 'alphabetic';
   ctx.restore();
-}
-
-// ─── Generic car renderer ─────────────────────────────────────────
-// angle: car body orientation (car's "up" = front of car at negative y in local space)
-function drawCar(cx, cy, w, h, angle, color, isPlayer) {
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.rotate(angle);
-
-  const hw = w / 2, hh = h / 2;
-  const ww = w * 0.28;          // wheel width (along car axis)
-  const wl = w * 0.14;          // wheel thickness (across car)
-  const axleF = -hh + h * 0.22; // front axle local y
-  const axleR =  hh - h * 0.22; // rear axle local y
-  const wx    = hw - wl * 0.4;  // wheel x: flush inside body edge
-
-  const steer = isPlayer ? car.steer : 0;
-
-  // Rear wheels (always straight)
-  drawWheel(-wx, axleR, wl, ww, 0);
-  drawWheel( wx, axleR, wl, ww, 0);
-
-  // Shadow
-  ctx.save();
-  ctx.translate(3, 5);
-  ctx.fillStyle = 'rgba(0,0,0,0.3)';
-  ctx.beginPath();
-  ctx.roundRect(-hw, -hh, w, h, 5);
-  ctx.fill();
-  ctx.restore();
-
-  // Body
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.roundRect(-hw, -hh, w, h, 5);
-  ctx.fill();
-  ctx.strokeStyle = darkenColor(color, 0.4);
-  ctx.lineWidth   = 1.5;
-  ctx.stroke();
-
-  // Cabin (inset rectangle covering middle ~40% of length)
-  const cabinTop    = -hh + h * 0.28;
-  const cabinBot    =  hh - h * 0.32;
-  const cabinInset  = hw * 0.15;
-  const cabinW      = w - cabinInset * 2;
-  const cabinH      = cabinBot - cabinTop;
-  ctx.fillStyle = darkenColor(color, 0.15);
-  ctx.beginPath();
-  ctx.roundRect(-hw + cabinInset, cabinTop, cabinW, cabinH, 3);
-  ctx.fill();
-
-  // Windshield
-  ctx.fillStyle = 'rgba(160,220,255,0.6)';
-  ctx.beginPath();
-  ctx.roundRect(-hw + cabinInset + 1, cabinTop + 1, cabinW - 2, cabinH * 0.45, 3);
-  ctx.fill();
-
-  // Rear window
-  ctx.fillStyle = 'rgba(120,190,240,0.45)';
-  ctx.beginPath();
-  ctx.roundRect(-hw + cabinInset + 1, cabinBot - cabinH * 0.35, cabinW - 2, cabinH * 0.32, 3);
-  ctx.fill();
-
-  // Headlights — thin strip across front bumper
-  ctx.fillStyle = 'rgba(255,255,210,0.95)';
-  ctx.beginPath();
-  ctx.roundRect(-hw + 4, -hh + 2, w - 8, 4, 2);
-  ctx.fill();
-
-  // Tail lights — thin red strip across rear bumper
-  ctx.fillStyle = '#e74c3c';
-  ctx.beginPath();
-  ctx.roundRect(-hw + 4, hh - 6, w - 8, 4, 2);
-  ctx.fill();
-
-  // Front wheels (turn with steering)
-  drawWheel(-wx, axleF, wl, ww, steer);
-  drawWheel( wx, axleF, wl, ww, steer);
-
-  ctx.restore();
-}
-
-function lightenColor(hex, amt) {
-  return shiftColor(hex, amt);
-}
-function darkenColor(hex, amt) {
-  return shiftColor(hex, -amt);
-}
-function shiftColor(hex, amt) {
-  // works for #rrggbb and css named fallback
-  let c = hex;
-  if (c[0] === '#') {
-    let r = parseInt(c.slice(1,3),16);
-    let g = parseInt(c.slice(3,5),16);
-    let b = parseInt(c.slice(5,7),16);
-    r = Math.max(0, Math.min(255, Math.round(r + 255 * amt)));
-    g = Math.max(0, Math.min(255, Math.round(g + 255 * amt)));
-    b = Math.max(0, Math.min(255, Math.round(b + 255 * amt)));
-    return `rgb(${r},${g},${b})`;
-  }
-  return c;
-}
-
-function drawWheel(lx, ly, ww, wh, steerAngle) {
-  ctx.save();
-  ctx.translate(lx, ly);
-  ctx.rotate(steerAngle);
-  ctx.fillStyle = '#1a1a1a';
-  ctx.beginPath();
-  ctx.roundRect(-ww / 2, -wh / 2, ww, wh, 1.5);
-  ctx.fill();
-  // subtle tread highlight
-  ctx.fillStyle = 'rgba(255,255,255,0.12)';
-  ctx.fillRect(-ww / 2 + 1, -wh / 2 + 1, ww - 2, wh * 0.3);
-  ctx.restore();
-}
-
-function drawSteeringIndicator() {
-  const r = 26, ix = 60, iy = canvas.height - 60;
-  ctx.save();
-  ctx.translate(ix, iy);
-  ctx.fillStyle = 'rgba(0,0,0,0.45)';
-  ctx.beginPath(); ctx.arc(0, 0, r+4, 0, Math.PI*2); ctx.fill();
-  ctx.strokeStyle = '#aaa'; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI*2); ctx.stroke();
-  ctx.strokeStyle = '#f1c40f'; ctx.lineWidth = 3;
-  ctx.rotate(car.steer * 3);
-  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -r+4); ctx.stroke();
-  ctx.restore();
-
-  // Degree readout below the wheel
-  const deg = Math.round(car.steer * 180 / Math.PI);
-  ctx.fillStyle    = deg === 0 ? '#00e676' : '#f1c40f';
-  ctx.font         = `bold ${Math.max(10, r - 10)}px monospace`;
-  ctx.textAlign    = 'center';
-  ctx.textBaseline = 'top';
-  ctx.fillText(`${deg > 0 ? '+' : ''}${deg}°`, ix, iy + r + 6);
-  ctx.textBaseline = 'alphabetic';
 }
 
 // ═══════════════════════════════════════════════════════════════════
-//  GAME LOOP
+//  HUD CONTROLS & FRAMERATE-INDEPENDENT GAME LOOP
 // ═══════════════════════════════════════════════════════════════════
-function loop() {
-  updatePhysics();
+autoParallelBtn.addEventListener('click', () => startAutoPark('parallel'));
+autoVerticalBtn.addEventListener('click', () => startAutoPark('vertical'));
+
+obstaclesBtn.addEventListener('click', () => {
+  showObstacles = !showObstacles;
+  obstaclesBtn.textContent = `Parked Cars: ${showObstacles ? 'ON' : 'OFF'}`;
+  obstaclesBtn.classList.toggle('active', showObstacles);
+  rebuildScenario(false);
+});
+
+guidesBtn.addEventListener('click', () => {
+  showGuides = !showGuides;
+  guidesBtn.textContent = `Ackermann Guides: ${showGuides ? 'ON' : 'OFF'}`;
+  guidesBtn.classList.toggle('active', showGuides);
+});
+
+resetBtn.addEventListener('click', () => {
+  stopAutoPark(false);
+  resetCar();
+});
+
+let lastTime = performance.now();
+
+function loop(now) {
+  const dt = Math.min((now - lastTime) / 1000, 0.05);
+  lastTime = now;
+
+  updatePhysics(dt);
   checkCollisions();
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
   drawScene();
+
   requestAnimationFrame(loop);
 }
 
-document.getElementById('reset-btn').addEventListener('click', resetCar);
-
-buildScenario();
-loop();
+resizeCanvas();
+resetCar();
+requestAnimationFrame(loop);
 </script>
 </body>
 </html>

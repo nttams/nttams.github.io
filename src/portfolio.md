@@ -28,7 +28,6 @@ Here are some of the challenges I'm proud to have solved:
         - Lua scripts for atomic updates
     - **MongoDB:**
         - Ad-hoc queries to debug and find patterns for millions of requests, thousands of campaigns configuration
-        - Atomic task claiming for a distributed task queue: [A Simple Task Scheduling System](./a-simple-task-scheduling-system.md)
     - **Kafka:** Built producers in Golang with a goroutine pool, handled back pressure and errors
 - **Cloud & Infra:**
     - AWS: S3, SQS, EKS

@@ -19,75 +19,78 @@ Requires mdBook 0.5.2 (`cargo install mdbook --version 0.5.2`). Output goes to `
 
 This is a personal portfolio/blog built with [mdBook](https://rust-lang.github.io/mdBook/).
 
-- `src/` — all Markdown content
-- `src/SUMMARY.md` — defines navigation structure and page order (must be updated when adding/removing pages)
-- `book.toml` — single config file; uses custom `theme/` directory for HTML overrides
-- `theme/head.hbs` — injects Umami analytics tracking script into every page
+- `src/`: all Markdown content
+- `src/SUMMARY.md`: defines navigation structure and page order (must be updated when adding/removing pages)
+- `book.toml`: single config file; uses custom `theme/` directory and `additional-css = ["theme/flowcharts.css"]`
+- `theme/head.hbs`: injects Umami analytics tracking script into every page
+- `theme/flowcharts.css`: shared styles for static HTML/SVG flowcharts (supports all mdBook light and dark themes)
 
 To add a new article: create a `.md` file in `src/`, then add an entry to `src/SUMMARY.md`.
 
-## Flowchart Style (HTML-based)
+## Flowchart Style (Static Multi-Diagram Default)
 
-Charts are built with raw HTML `<div>` blocks inside Markdown. Use this pattern:
+Always use **static, inline HTML/SVG flowcharts** directly inside Markdown. Do **not** build auto-running animated flowcharts or embed `*-sim.html` iframes for diagrams.
 
-**Linear steps** — a centered flex column, each node separated by a down-arrow SVG:
+When a system goes through multiple stages or before/after states, split it into **multiple stacked static diagrams** inside a `.fc-stack` container so readers can scan and compare every state at their own pace without controls or timers.
+
+Shared classes live in `theme/flowcharts.css` and automatically adapt to all mdBook themes (`light`, `rust`, `coal`, `navy`, `ayu`).
+
+### Rules for Raw HTML Flowcharts in Markdown
+- **No blank lines inside a `<div class="fc-stack">...</div>` block.** CommonMark ends HTML blocks at blank lines.
+- **Prefix all SVG `<marker id="...">` attributes per page** (for example `cs-arr-acc`, `cr-arr-hit`). mdBook concatenates all chapters into `book/print.html`, so duplicate marker IDs collide.
+- **Fit within 750px width** (`--content-max-width` in mdBook). Use `viewBox="0 0 720 H"` for inline static SVGs (`class="fc-svg"`).
+
+### Pattern 1: Multi-Step / Before-After Cards (`.fc-stack`)
+Use `.fc-box` cards stacked in chronological or Before/After order, each with a `.fc-head` (uppercase `.fc-title` + semantic `.fc-badge`) and a horizontal `.fc-flow` of `.fc-node` boxes connected by `.fc-arrow` SVGs:
+
+```html
+<div class="fc-stack">
+  <div class="fc-box">
+    <div class="fc-head">
+      <div class="fc-title">1. Before: Problem State</div>
+      <span class="fc-badge miss">Status: MISS</span>
+    </div>
+    <div class="fc-flow">
+      <div class="fc-node">
+        <div class="fc-t">Source Node</div>
+        <div class="fc-s">monospace detail</div>
+      </div>
+      <div class="fc-arrow">
+        <div class="fc-albl">edge label</div>
+        <svg width="56" height="14" viewBox="0 0 56 14"><line x1="0" y1="7" x2="47" y2="7" stroke="var(--fc-miss)" stroke-width="1.8"/><polygon points="56,7 46,2 46,12" fill="var(--fc-miss)"/></svg>
+      </div>
+      <div class="fc-node dec miss">
+        <div class="fc-t">Decision / Highlight</div>
+        <div class="fc-s"><span class="fc-bad">outcome</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+```
+
+Use `.fc-subrow` with `.fc-subhead` inside a `.fc-box` when a single stage has a secondary asynchronous/follow-up flow (such as a background worker or next request).
+
+### Pattern 2: Static Sequence or Architecture SVG (`.fc-svg`)
+For multi-actor exchanges (like client-server cookie syncing) or fan-out topologies (like proxy routing or event-loop queues), place a static `<svg class="fc-svg" viewBox="0 0 720 H">` inside a `.fc-box`, using the CSS variables (`var(--fc-node)`, `var(--fc-dec)`, `var(--fc-acc)`, `var(--fc-hit)`, `var(--fc-miss)`, `var(--fc-fly)`) and text classes `.st-t`, `.st-s`, `.st-lbl`, `.st-lbl.strong`.
+
+### Pattern 3: Static Bit Arrays and Bitset Matrices
+- **Bit arrays** (for example Bloom filters): use `.fc-bitgrid` with `.fc-bit` cells (`.one`, `.hl-acc`, `.hl-hit`, `.hl-miss`, `.hl-fly`).
+- **Bitset matrices** (for example bitwise filtering): use `.fc-mgrid` with `.fc-mrow` rows (`.res`, `.final`) and `.fc-mbits` / `.fc-mb` cells (`.hdr`, `.one`, `.exc`, `.win`).
+
+### Semantic Colors (`theme/flowcharts.css`)
+- Neutral node: `.fc-node` (`--fc-node` / `--fc-node-b`)
+- Decision or store highlight: `.fc-node.dec` (`--fc-dec` / `--fc-dec-b`)
+- Normal / active flow: `acc` (`--fc-acc`, blue)
+- Positive / hit / after state: `hit` (`--fc-hit`, green)
+- Negative / miss / bottleneck / before state: `miss` (`--fc-miss`, orange)
+- Async / batch / collision / GC mark: `fly` (`--fc-fly`, purple)
+
+### Pattern 4: Simple Vertical Linear Pipeline (Standalone)
+For simple single-track pipelines (like `src/geodata.md`), a centered flex column with down-arrow SVGs is still fine:
 ```html
 <div style="display:flex;flex-direction:column;align-items:center;font-family:system-ui,sans-serif;margin:24px 0;">
   <div style="background:#f5f5f5;border:1.5px solid #c0c0c0;border-radius:6px;padding:9px 20px;text-align:center;font-size:13px;color:#2d2d2d;">Node label</div>
   <div style="display:flex;justify-content:center;margin:3px 0;"><svg width="14" height="20" viewBox="0 0 14 20"><line x1="7" y1="0" x2="7" y2="13" stroke="#c0c0c0" stroke-width="1.5"/><polygon points="7,20 2,12 12,12" fill="#c0c0c0"/></svg></div>
-  <div style="background:#f5f5f5;...">Next node</div>
+  <div style="background:#f5f5f5;border:1.5px solid #c0c0c0;border-radius:6px;padding:9px 20px;text-align:center;font-size:13px;color:#2d2d2d;">Next node</div>
 </div>
 ```
-
-**Branch/fork** — after the decision box, add a short stub SVG then a `border-top` on the flex row container:
-```html
-<div style="...">Decision Box?</div>
-<!-- short stub connecting decision box to the horizontal fork bar -->
-<div style="display:flex;justify-content:center;"><svg width="14" height="8" viewBox="0 0 14 8"><line x1="7" y1="0" x2="7" y2="8" stroke="#c0c0c0" stroke-width="1.5"/></svg></div>
-<!-- border-top forms the horizontal fork bar; each branch hangs below it -->
-<div style="display:flex;gap:48px;align-items:flex-start;border-top:1.5px solid #c0c0c0;padding-top:8px;">
-  <div style="display:flex;flex-direction:column;align-items:center;">
-    <div style="font-size:11px;color:#888;margin-bottom:3px;">Branch A label</div>
-    <div style="display:flex;justify-content:center;margin:2px 0;"><svg width="14" height="16" viewBox="0 0 14 16"><line x1="7" y1="0" x2="7" y2="9" stroke="#c0c0c0" stroke-width="1.5"/><polygon points="7,16 2,8 12,8" fill="#c0c0c0"/></svg></div>
-    <div style="background:#f5f5f5;...">Branch A node</div>
-  </div>
-  <div style="display:flex;flex-direction:column;align-items:center;">
-    <div style="font-size:11px;color:#888;margin-bottom:3px;">Branch B label</div>
-    <div style="display:flex;justify-content:center;margin:2px 0;"><svg width="14" height="16" viewBox="0 0 14 16"><line x1="7" y1="0" x2="7" y2="9" stroke="#c0c0c0" stroke-width="1.5"/><polygon points="7,16 2,8 12,8" fill="#c0c0c0"/></svg></div>
-    <div style="background:#f5f5f5;...">Branch B node</div>
-  </div>
-</div>
-```
-
-**Two-way connection** — use two side-by-side arrows with labels, one pointing down and one pointing up:
-```html
-<div style="display:flex;gap:24px;align-items:center;margin:4px 0;">
-  <div style="display:flex;flex-direction:column;align-items:center;gap:2px;">
-    <svg width="14" height="20" viewBox="0 0 14 20"><line x1="7" y1="0" x2="7" y2="13" stroke="#c0c0c0" stroke-width="1.5"/><polygon points="7,20 2,12 12,12" fill="#c0c0c0"/></svg>
-    <div style="font-size:11px;color:#888;">label for down</div>
-  </div>
-  <div style="display:flex;flex-direction:column;align-items:center;gap:2px;">
-    <div style="font-size:11px;color:#888;">label for up</div>
-    <svg width="14" height="20" viewBox="0 0 14 20"><line x1="7" y1="7" x2="7" y2="20" stroke="#c0c0c0" stroke-width="1.5"/><polygon points="7,0 2,8 12,8" fill="#c0c0c0"/></svg>
-  </div>
-</div>
-```
-
-**Node colors:**
-- Regular node: `background:#f5f5f5;border:1.5px solid #c0c0c0`
-- Decision/highlight node: `background:#e8e8e8;border:1.5px solid #aaa`
-- Arrow/connector color: `#c0c0c0`
-
-**Sections** (e.g. Offline / Hot Path / Background): wrap each group in a `border:1px solid #d8d8d8;border-radius:8px;padding:16px 20px` container with a small uppercase label header.
-
-**Grouped nodes** (e.g. horizontally scaled workers): wrap in a `border:1.5px solid #c0c0c0;border-radius:8px;padding:12px 20px` container with a small uppercase label header above the node row:
-```html
-<div style="border:1.5px solid #c0c0c0;border-radius:8px;padding:12px 20px;">
-  <div style="font-size:11px;color:#888;text-align:center;margin-bottom:8px;text-transform:uppercase;letter-spacing:0.05em;">Group Label</div>
-  <div style="display:flex;gap:12px;align-items:stretch;">
-    <div style="background:#f5f5f5;border:1.5px solid #c0c0c0;border-radius:6px;padding:9px 20px;text-align:center;font-size:13px;color:#2d2d2d;">Node 1</div>
-    <div style="background:#f5f5f5;border:1.5px dashed #c0c0c0;border-radius:6px;padding:9px 20px;text-align:center;font-size:13px;color:#aaa;">Node N</div>
-  </div>
-</div>
-```
-Use a dashed border + muted text color (`#aaa`) for the last node to indicate it's a placeholder for N instances.

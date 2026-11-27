@@ -37,16 +37,40 @@ This simple math lets us check the rules for all campaigns at the exact same tim
 ## Combining the Rules
 When a bid request starts, we create a main bitset called `active_campaigns`. We set all bits to `1` because all campaigns start as valid choices. Then, we check each filter. After a filter gives us its result bitset, we use a bitwise `AND` on `active_campaigns` to update the state.
 
-Try it below. Pick a request or press "Random request", then watch each filter run `(include OR empty) AND NOT exclude` and fold into `active_campaigns`.
+The static diagrams below show how a single filter evaluates its bitset formula, and how incoming request attributes (`lang=en, loc=us, dev=ios`) fold into `active_campaigns` across 8 campaigns (`C0` to `C7`) in parallel.
 
-- **Edit the rules:** click any cell in the rules table to add an include, an exclude, or both. The bitsets rebuild at once.
-- **Step through:** pause, then press "Step" to see each OR, AND NOT and AND on the bits.
-- **See all four cases:** the "rule case" row marks which of the four include/exclude cases each campaign falls into.
-- **Compare costs:** drag the campaign slider to see a naive loop grow while the bitset operations stay flat (modeled numbers).
-
-<iframe src="./matrix-based-filtering-sim.html" title="Matrix-based filtering simulator" style="width:100%;height:2450px;border:1px solid #d8d8d8;border-radius:8px;" loading="lazy"></iframe>
-
-[Open the simulator in full screen](./matrix-based-filtering-sim.html)
+<div class="fc-stack">
+  <div class="fc-box">
+    <div class="fc-head">
+      <div class="fc-title">1. Single Filter Evaluation: Language = "en"</div>
+      <span class="fc-badge acc">(include OR empty_include) AND NOT exclude</span>
+    </div>
+    <div class="fc-mgrid">
+      <div class="fc-mrow"><div class="fc-mlbl">Campaign ID</div><div class="fc-mbits"><div class="fc-mb hdr">C0</div><div class="fc-mb hdr">C1</div><div class="fc-mb hdr">C2</div><div class="fc-mb hdr">C3</div><div class="fc-mb hdr">C4</div><div class="fc-mb hdr">C5</div><div class="fc-mb hdr">C6</div><div class="fc-mb hdr">C7</div></div></div>
+      <div class="fc-mrow"><div class="fc-mlbl">include_map["en"]</div><div class="fc-mbits"><div class="fc-mb one">1</div><div class="fc-mb">0</div><div class="fc-mb">0</div><div class="fc-mb one">1</div><div class="fc-mb">0</div><div class="fc-mb">0</div><div class="fc-mb">0</div><div class="fc-mb one">1</div></div></div>
+      <div class="fc-mrow"><div class="fc-mlbl">empty_include_bitset</div><div class="fc-mbits"><div class="fc-mb">0</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb">0</div><div class="fc-mb">0</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb">0</div></div></div>
+      <div class="fc-mrow"><div class="fc-mlbl">exclude_map["en"]</div><div class="fc-mbits"><div class="fc-mb">0</div><div class="fc-mb">0</div><div class="fc-mb">0</div><div class="fc-mb">0</div><div class="fc-mb exc">1</div><div class="fc-mb">0</div><div class="fc-mb">0</div><div class="fc-mb">0</div></div></div>
+      <div class="fc-mrow res"><div class="fc-mlbl"><b>lang_result ("en")</b></div><div class="fc-mbits"><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb">0</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div></div></div>
+    </div>
+  </div>
+  <div class="fc-box">
+    <div class="fc-head">
+      <div class="fc-title">2. Folding All Filters: Bid Request (lang=en, loc=us, dev=ios)</div>
+      <span class="fc-badge hit">Matched: C0, C1, C3, C7</span>
+    </div>
+    <div class="fc-mgrid">
+      <div class="fc-mrow"><div class="fc-mlbl">Campaign ID</div><div class="fc-mbits"><div class="fc-mb hdr">C0</div><div class="fc-mb hdr">C1</div><div class="fc-mb hdr">C2</div><div class="fc-mb hdr">C3</div><div class="fc-mb hdr">C4</div><div class="fc-mb hdr">C5</div><div class="fc-mb hdr">C6</div><div class="fc-mb hdr">C7</div></div></div>
+      <div class="fc-mrow"><div class="fc-mlbl"><b>active_campaigns</b> (init)</div><div class="fc-mbits"><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div></div></div>
+      <div class="fc-mrow"><div class="fc-mlbl">1. lang "en" result</div><div class="fc-mbits"><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb">0</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div></div></div>
+      <div class="fc-mrow"><div class="fc-mlbl"><b>active</b> = active AND lang</div><div class="fc-mbits"><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb">0</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div></div></div>
+      <div class="fc-mrow"><div class="fc-mlbl">2. loc "us" result</div><div class="fc-mbits"><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb">0</div><div class="fc-mb one">1</div><div class="fc-mb">0</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div></div></div>
+      <div class="fc-mrow"><div class="fc-mlbl"><b>active</b> = active AND loc</div><div class="fc-mbits"><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb">0</div><div class="fc-mb one">1</div><div class="fc-mb">0</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div></div></div>
+      <div class="fc-mrow"><div class="fc-mlbl">3. dev "ios" result</div><div class="fc-mbits"><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb one">1</div><div class="fc-mb">0</div><div class="fc-mb">0</div><div class="fc-mb one">1</div></div></div>
+      <div class="fc-mrow final"><div class="fc-mlbl"><b>Final matched campaigns</b></div><div class="fc-mbits"><div class="fc-mb win">1</div><div class="fc-mb win">1</div><div class="fc-mb">0</div><div class="fc-mb win">1</div><div class="fc-mb">0</div><div class="fc-mb">0</div><div class="fc-mb">0</div><div class="fc-mb win">1</div></div></div>
+    </div>
+    <div class="fc-note"><b>Result:</b> Campaigns <code>C0</code>, <code>C1</code>, <code>C3</code>, and <code>C7</code> match in O(attributes) bitwise steps with zero loops over campaigns.</div>
+  </div>
+</div>
 
 ## Performance Benefits
 First, we skip the slow loop over all campaigns. The time it takes now depends only on how many attributes the bid request has, not how many campaigns we run. This keeps the system fast even when we add many more campaigns.

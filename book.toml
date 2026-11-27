@@ -6,3 +6,4 @@ title = "Tam's space"
 
 [output.html]
 theme = "theme"
+additional-css = ["theme/flowcharts.css"]
